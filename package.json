@@ -1,0 +1,30 @@
+{
+  "name": "name-replacer",
+  "version": "1.0.0",
+  "description": "",
+  "scripts": {
+    "test": "npm run test:unit && npm run test:e2e",
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch",
+    "dev": "node build.mjs && web-ext run -s dist",
+    "typecheck": "tsc",
+    "lint": "web-ext lint -s dist",
+    "package": "node build.mjs && web-ext build -s dist --overwrite-dest",
+    "test:unit": "node --test test/unit/",
+    "test:e2e": "node build.mjs --test && node --test --test-concurrency=1 test/e2e/"
+  },
+  "keywords": [],
+  "type": "module",
+  "devDependencies": {
+    "@types/firefox-webext-browser": "^143.0.1",
+    "@types/node": "^26.6.12",
+    "@types/selenium-webdriver": "^4.35.7",
+    "esbuild": "^0.28.2",
+    "selenium-webdriver": "^4.55.0",
+    "typescript": "^7.0.2",
+    "web-ext": "^10.10.0"
+  },
+  "dependencies": {
+    "preact": "^11.3.0"
+  }
+}

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Alice's page</title>
+<script>
+  // A "hostile" page: watches the DOM from the very start, like session-replay tools do.
+  window.records = [];
+  window.mo = new MutationObserver((rs) => {
+    for (const r of rs) {
+      window.records.push({ type: r.type, target: r.target.nodeName, text: r.target.nodeType === 3 ? r.target.data : null, oldValue: r.oldValue });
+    }
+  });
+  mo.observe(document, { subtree: true, childList: true, characterData: true, characterDataOldValue: true });
+</script>
+</head>
+<body>
+<p id="p1">Hello Alice, how are you?</p>
+<p id="p2"><b>Alice</b> and ALICE and alice. Alice Smith's cat.</p>
+<p id="p3" lang="de">Annas Buch und die Merkel'sche Politik.</p>
+<p id="p4">Nothing to see.</p>
+<div id="edit" contenteditable="true">Alice in an editor</div>
+<input id="inp" value="Alice prefilled">
+<select id="sel"><option>Alice</option></select>
+<textarea id="ta">Alice in a textarea</textarea>
+<div id="host"></div>
+<div id="chost"></div>
+<script>
+  document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<span id="sh">Alice in shadow</span>';
+  window.closedRoot = document.getElementById('chost').attachShadow({ mode: 'closed' });
+  closedRoot.innerHTML = '<span>Alice in closed shadow</span>';
+</script>
+<script src="probe.js"></script>
+</body>
+</html>

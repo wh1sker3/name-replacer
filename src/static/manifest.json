@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "Name Replacer",
+  "version": "0.1.0",
+  "description": "Shows other names in place of the ones you choose, without the website noticing.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "name-replacer@local",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": { "required": ["none"] }
+    }
+  },
+  "permissions": ["storage", "webRequest", "webRequestBlocking"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "scripts": ["background.js"] },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": true,
+      "match_about_blank": true
+    }
+  ],
+  "action": { "default_popup": "popup.html", "default_icon": "icon.svg", "default_title": "Name Replacer" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "icons": { "48": "icon.svg", "96": "icon.svg" }
+}

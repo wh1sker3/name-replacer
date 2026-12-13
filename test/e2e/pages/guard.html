@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>guard</title></head>
+<body>
+<p>Our colleague Moritz says hi.</p>
+<input id="name">
+<button id="send">send</button>
+<script>
+  window.addEventListener('load', () => setTimeout(() => {
+    // A leak that no DOM patch could catch (hardcoded): the guard must stop it.
+    fetch('/collect/leak', { method: 'POST', body: 'user=Zelda' }).catch(() => {});
+    new Image().src = '/collect/leakpixel?n=zelda';
+    fetch('/collect/leakheader', { headers: { 'X-Name': 'Zelda' } }).catch(() => {});
+    // The site itself shows "Moritz", so sending it is legitimate.
+    fetch('/collect/natural', { method: 'POST', body: 'Moritz' });
+  }, 500));
+  document.getElementById('send').onclick = () => {
+    fetch('/collect/typed', { method: 'POST', body: document.getElementById('name').value });
+  };
+</script>
+</body>
+</html>
