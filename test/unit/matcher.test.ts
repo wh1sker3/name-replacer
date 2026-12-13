@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Matcher, targetTerms, termsRegex } from '../../src/shared/matcher.ts';
-import { defaultSettings, newRule, isSiteExcluded } from '../../src/shared/defaults.ts';
+import { defaultSettings, newRule, effectiveSettings, normalizeSettings } from '../../src/shared/defaults.ts';
 import type { Rule, Settings } from '../../src/shared/types.ts';
 
 function m(rules: Partial<Rule>[], extra: Partial<Settings> = {}) {
@@ -17,14 +17,29 @@ test('hyphenated compounds are replaced', () => {
   assert.equal(m([{ from: 'Merkel', to: 'Scholz' }]).replace('die Merkel-Regierung'), 'die Scholz-Regierung');
 });
 
-test('smart case: as written and ALL CAPS, not lowercase', () => {
-  const x = m([{ from: 'Alice', to: 'Bob' }]);
-  assert.equal(x.replace('Alice ALICE alice'), 'Bob BOB alice');
+test('default: any case, capitalization preserved', () => {
+  const x = m([{ from: 'Alice', to: 'Zelda' }]);
+  assert.equal(x.replace('Alice ALICE alice aLICE'), 'Zelda ZELDA zelda zelda');
 });
 
-test('insensitive case adapts output', () => {
-  const x = m([{ from: 'Alice', to: 'Bob', caseMode: 'insensitive' }]);
-  assert.equal(x.replace('Alice ALICE alice aLiCe'), 'Bob BOB bob Bob');
+test('preserve: written lowercase in the rule still capitalizes', () => {
+  const x = m([{ from: 'alice', to: 'zelda' }]);
+  assert.equal(x.replace('Alice alice ALICE'), 'Zelda zelda ZELDA');
+});
+
+test('preserve: word by word for multi-word names, inner capitals kept', () => {
+  const x = m([{ from: 'Alice Smith', to: 'Zelda McQuark' }]);
+  assert.equal(x.replace('Alice Smith, alice smith, ALICE SMITH, Alice smith'), 'Zelda McQuark, zelda mcquark, ZELDA MCQUARK, Zelda mcquark');
+});
+
+test('preserve: grammar forms keep their suffix casing', () => {
+  const x = m([{ from: 'Anna', to: 'Moritz' }]);
+  assert.equal(x.replace('ANNAS Buch, annas Buch', 'de'), "MORITZ' Buch, moritz' Buch");
+});
+
+test('smart case: as written and ALL CAPS, not lowercase', () => {
+  const x = m([{ from: 'Alice', to: 'Bob', caseMode: 'smart' }]);
+  assert.equal(x.replace('Alice ALICE alice'), 'Bob BOB alice');
 });
 
 test('exact case', () => {
@@ -125,9 +140,27 @@ test('target terms and detection regex', () => {
   for (const no of ['maximum', 'Maxwell', 'climax', 'Moritzburg']) assert.ok(!max.test(no), no);
 });
 
-test('site exclusion matches subdomains', () => {
-  const s = { ...defaultSettings(), excludedSites: ['example.com'] };
-  assert.ok(isSiteExcluded(s, 'example.com'));
-  assert.ok(isSiteExcluded(s, 'docs.example.com'));
-  assert.ok(!isSiteExcluded(s, 'notexample.com'));
+test('old "insensitive" setting and missing case mode migrate to preserve', () => {
+  const s = normalizeSettings({ rules: [{ from: 'A', to: 'B', caseMode: 'insensitive' }, { from: 'C', to: 'D' }, { from: 'E', to: 'F', caseMode: 'smart' }] });
+  assert.deepEqual(s.rules.map((r) => r.caseMode), ['preserve', 'preserve', 'smart']);
+});
+
+test('site settings apply to subdomains, most specific wins', () => {
+  const s = {
+    ...defaultSettings(),
+    sites: { 'example.com': { enabled: false }, 'docs.example.com': { enabled: true, renderMode: 'font' as const } },
+  };
+  assert.equal(effectiveSettings(s, 'example.com').enabled, false);
+  assert.equal(effectiveSettings(s, 'www.example.com').enabled, false);
+  assert.equal(effectiveSettings(s, 'docs.example.com').enabled, true);
+  assert.equal(effectiveSettings(s, 'a.docs.example.com').renderMode, 'font');
+  assert.equal(effectiveSettings(s, 'notexample.com').enabled, true);
+  assert.equal(effectiveSettings(s, 'example.com').renderMode, 'dom', 'unset keys use the default');
+  assert.equal(effectiveSettings({ ...s, enabled: false }, 'docs.example.com').enabled, false, 'global off wins');
+});
+
+test('old list of disabled sites migrates to site settings', () => {
+  const s = normalizeSettings({ excludedSites: ['example.com', ' https://foo.org/path ', ''] });
+  assert.deepEqual(s.sites, { 'example.com': { enabled: false }, 'foo.org': { enabled: false } });
+  assert.equal('excludedSites' in s, false);
 });

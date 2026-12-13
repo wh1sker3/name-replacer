@@ -32,6 +32,10 @@ const ctx = await esbuild.context({
   jsx: 'automatic',
   jsxImportSource: 'preact',
   define: { __TEST_SETTINGS__: testSettings, __TEST_BUILD__: String(testBuild) },
+  // Test build: keep console errors (e.g. from WebAssembly startup) for the font log.
+  banner: testBuild
+    ? { js: 'globalThis.__errors = []; { const e = console.error; console.error = (...a) => { globalThis.__errors.push(a.map(String).join(" ")); e(...a); }; }' }
+    : undefined,
   minifySyntax: true, // drops dead test-only code; output stays readable
   logLevel: 'info',
 });

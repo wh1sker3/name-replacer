@@ -1,4 +1,4 @@
-export type CaseMode = 'smart' | 'exact' | 'insensitive';
+export type CaseMode = 'preserve' | 'smart' | 'exact';
 export type Lang = 'en' | 'de';
 
 export interface ExtraForm {
@@ -14,9 +14,11 @@ export interface Rule {
   /** Name to show instead. */
   to: string;
   /**
-   * smart: matches the name as written and in ALL CAPS, keeps the case style.
-   * exact: matches only exactly as written.
-   * insensitive: matches any casing, adapts the output casing (ALL CAPS / lowercase).
+   * preserve (default): matches any casing and mirrors it in the output
+   *   (alice → zelda, ALICE → ZELDA, Alice → Zelda; word by word for multi-word names).
+   * smart: matches only as written and in ALL CAPS (for names that are also ordinary
+   *   words, like "Will" or "Mark"), mirrors ALL CAPS.
+   * exact: matches only exactly as written, output exactly as written.
    */
   caseMode: CaseMode;
   /** Only match whole words (recommended). */
@@ -31,6 +33,12 @@ export interface Rule {
 
 export interface Settings {
   enabled: boolean;
+  /**
+   * dom: replace names in the page text (page APIs are patched to hide it).
+   * font: draw names differently via patched copies of the site's web fonts; the text
+   *   itself is never changed. Text in fonts that can't be patched falls back to dom.
+   */
+  renderMode: 'dom' | 'font';
   rules: Rule[];
   /** How to write the possessive of target names ending in s: "James's" or "James'". */
   englishSibilantPossessive: "s's" | "s'";
@@ -40,6 +48,16 @@ export interface Settings {
   copyMode: 'original' | 'displayed';
   /** Outgoing-request guard: cancel requests containing a replacement name, only flag them, or do nothing. */
   guard: 'block' | 'warn' | 'off';
-  /** Hostnames (incl. subdomains) where nothing happens. */
-  excludedSites: string[];
+  /** Per-site overrides, keyed by hostname (also applies to its subdomains). */
+  sites: Record<string, SiteSettings>;
 }
+
+/** Settings a site can override. Missing = use the default. */
+export interface SiteSettings {
+  enabled?: boolean;
+  renderMode?: Settings['renderMode'];
+  copyMode?: Settings['copyMode'];
+  guard?: Settings['guard'];
+}
+
+export const SITE_KEYS = ['enabled', 'renderMode', 'copyMode', 'guard'] as const;

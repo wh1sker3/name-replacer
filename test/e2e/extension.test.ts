@@ -8,7 +8,7 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { By, Key, type WebDriver } from 'selenium-webdriver';
-import { realTexts, startFirefox, startServer, waitFor, type Collected } from './harness.ts';
+import { pageStatus, realTexts, setSettings, startFirefox, startServer, waitFor, type Collected } from './harness.ts';
 
 const TARGETS = /zelda|moritz/i;
 
@@ -38,7 +38,7 @@ describe('probe page', () => {
   test('you see the replacements', async () => {
     const real = await realTexts(driver, server, ['p2', 'p3', 'dyn', 'p1', 'sh', 'edit', '#title']);
     assert.deepEqual(real, {
-      p2: "Zelda and ZELDA and alice. Zelda Quark's cat.",
+      p2: "Zelda and ZELDA and zelda. Zelda Quark's cat.",
       p3: "Moritz' Buch und die Merkel'sche Politik.",
       dyn: 'Zelda dynamic',
       p1: 'Hi Zelda again', // text the page changed later is replaced again
@@ -127,7 +127,7 @@ describe('probe page', () => {
     await driver.actions().keyDown(mod).sendKeys('v').keyUp(mod).perform();
     assert.equal(await ta.getAttribute('value'), "Alice and ALICE and alice. Alice Smith's cat.");
     const real = await realTexts(driver, server, ['p2']);
-    assert.equal(real.p2, "Zelda and ZELDA and alice. Zelda Quark's cat.", 'replacements are back after copying');
+    assert.equal(real.p2, "Zelda and ZELDA and zelda. Zelda Quark's cat.", 'replacements are back after copying');
   });
 
   test('exfiltrated data contains no replacement names', async () => {
@@ -162,5 +162,18 @@ describe('request guard', () => {
     await driver.findElement(By.id('send')).click();
     await waitFor(async () => got('typed').length > 0);
     assert.equal(got('typed')[0].body, 'Zelda');
+  });
+});
+
+describe('site settings', () => {
+  test('a site switched off is left alone', async () => {
+    await setSettings(driver, server.base, { sites: { '127.0.0.1': { enabled: false } } });
+    await driver.get(server.base + '/probe.html');
+    await waitFor(() => driver.executeScript<boolean>('return !!window.__done'));
+    const real = await realTexts(driver, server, ['p1', 'p2']);
+    assert.deepEqual(real, { p1: 'Hi Alice again', p2: "Alice and ALICE and alice. Alice Smith's cat." });
+    const status = await pageStatus(driver, server);
+    assert.equal(status.enabled, false);
+    await setSettings(driver, server.base, {});
   });
 });

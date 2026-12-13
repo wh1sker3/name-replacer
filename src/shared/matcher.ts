@@ -53,23 +53,57 @@ function caseInsensitive(s: string): string {
 }
 
 function corePattern(from: string, mode: CaseMode): string {
-  if (mode === 'insensitive') return caseInsensitive(from);
+  if (mode === 'preserve') return caseInsensitive(from);
   if (mode === 'exact') return literal(from);
   const upper = from.toUpperCase();
   return upper === from ? literal(from) : `${literal(from)}|${literal(upper)}`;
 }
 
-function letterCount(s: string): number {
-  return (s.match(/\p{L}/gu) ?? []).length;
+type CaseStyle = 'upper' | 'lower' | 'capitalized' | 'uncapitalized' | 'none';
+
+function caseStyle(word: string): CaseStyle {
+  const letters = word.match(/\p{L}/gu);
+  if (!letters) return 'none';
+  const isUpper = word === word.toUpperCase() && word !== word.toLowerCase();
+  const isLower = word === word.toLowerCase() && word !== word.toUpperCase();
+  if (isUpper && letters.length > 1) return 'upper';
+  if (isLower) return 'lower';
+  const first = letters[0];
+  return first === first.toUpperCase() ? 'capitalized' : 'uncapitalized';
+}
+
+/** Applies a style to a word; "capitalized" only touches the first letter so "McDonald" survives. */
+function applyStyle(word: string, style: CaseStyle): string {
+  switch (style) {
+    case 'upper':
+      return word.toUpperCase();
+    case 'lower':
+      return word.toLowerCase();
+    case 'capitalized':
+      return word.replace(/\p{L}/u, (c) => c.toUpperCase());
+    case 'uncapitalized':
+      return word.replace(/\p{L}/u, (c) => c.toLowerCase());
+    default:
+      return word;
+  }
 }
 
 export function adaptCase(matched: string, pair: FormPair, mode: CaseMode): string {
   if (mode === 'exact' || matched === pair.from) return pair.to;
-  const isUpper = matched === matched.toUpperCase() && matched !== matched.toLowerCase();
-  if (isUpper && letterCount(matched) > 1) return pair.to.toUpperCase();
-  const isLower = matched === matched.toLowerCase() && matched !== matched.toUpperCase();
-  if (isLower && mode === 'insensitive') return pair.to.toLowerCase();
-  return pair.to;
+  const whole = caseStyle(matched);
+  if (whole === 'upper') return pair.to.toUpperCase();
+  if (mode !== 'preserve') return pair.to;
+  if (whole === 'lower') return pair.to.toLowerCase();
+
+  // Mixed: mirror word by word when the word counts line up ("Alice smith" → "Zelda quark").
+  const mWords = matched.split(/[\s\u00a0]+/);
+  const tWords = pair.to.split(/(\s+)/);
+  const tOnly = tWords.filter((_, i) => i % 2 === 0);
+  if (mWords.length === tOnly.length) {
+    let wi = 0;
+    return tWords.map((w, i) => (i % 2 === 1 ? w : applyStyle(w, caseStyle(mWords[wi++])))).join('');
+  }
+  return applyStyle(pair.to, caseStyle(mWords[0]));
 }
 
 export type LangKey = Lang | 'any';

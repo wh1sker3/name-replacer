@@ -7,7 +7,8 @@
  * print the native source for our proxies. Handlers live in the content script, so
  * the page can neither see nor reach our state.
  */
-import { P, debug, exp, fromPageArray, waive, xray } from './env.ts';
+import { P, debug, exp, fromPageArray, pageArray, waive, xray } from './env.ts';
+import { currentOurFaces, isOurFace } from './fontmode.ts';
 import { afterDisconnect, afterObserve, constructObserver, takeRecords } from './observers.ts';
 import {
   entryOf,
@@ -83,8 +84,11 @@ function disguise(proxy: object, original: Function) {
   disguised.set(waive(proxy), contentToString.call(original));
 }
 
-function install(iface: string, name: string, kind: Kind, impl: Impl, delegate = true): boolean {
-  const proto = iface === 'Window' ? P.Window?.prototype : P[iface]?.prototype;
+function install(iface: string, name: PropertyKey, kind: Kind, impl: Impl, delegate = true): boolean {
+  return installOn(P[iface]?.prototype, iface, name, kind, impl, delegate);
+}
+
+function installOn(proto: any, iface: string, name: PropertyKey, kind: Kind, impl: Impl, delegate = true): boolean {
   if (!proto) return false;
   const desc = Object.getOwnPropertyDescriptor(proto, name);
   if (!desc) return false;
@@ -103,7 +107,7 @@ function install(iface: string, name: string, kind: Kind, impl: Impl, delegate =
     };
     try {
       if (delegate) {
-        const other = foreignFunction(thisArg, iface, name, kind);
+        const other = typeof name === 'string' ? foreignFunction(thisArg, iface, name, kind) : null;
         if (other) {
           try {
             return Reflect.apply(other, thisArg, args);
@@ -314,6 +318,8 @@ export function installPatches(hooks: PatchHooks) {
     return r;
   });
 
+  installFontFaceHiding();
+
   // ---- last: make every proxy (and toString itself) look native ----
   install(
     'Function',
@@ -390,4 +396,113 @@ function installXPath() {
     false,
   );
   install('XPathResult', 'invalidIteratorState', 'get', (native, self) => (snapshots.has(waive(self)) ? false : native()), false);
+}
+
+/**
+ * Font mode injects @font-face rules; their FontFace objects would show up in
+ * document.fonts. Hide them (events are filtered in index.ts).
+ */
+function installFontFaceHiding() {
+  const ours = (f: any) => {
+    try {
+      return f != null && isOurFace(X(f));
+    } catch {
+      return false;
+    }
+  };
+  const visible = (self: any): any[] => {
+    const out: any[] = [];
+    (X(self) as FontFaceSet).forEach((f) => {
+      if (!ours(f)) out.push(f);
+    });
+    return out;
+  };
+  const anyOurs = (self: any) => {
+    let found = false;
+    (X(self) as FontFaceSet).forEach((f) => {
+      if (ours(f)) found = true;
+    });
+    return found;
+  };
+
+  install('FontFaceSet', 'size', 'get', (native, self) => (anyOurs(self) ? visible(self).length : native()), false);
+  install('FontFaceSet', 'has', 'method', (native, _self, args) => (ours(args[0]) ? false : native()), false);
+  install('FontFaceSet', 'delete', 'method', (native, _self, args) => (ours(args[0]) ? false : native()), false);
+  // clear() drops every FontFace added via add(), ours included: put ours back.
+  install(
+    'FontFaceSet',
+    'clear',
+    'method',
+    (native, self) => {
+      const r = native();
+      const set = X(self) as FontFaceSet;
+      if (set === document.fonts) for (const f of currentOurFaces()) set.add(f);
+      return r;
+    },
+    false,
+  );
+  install(
+    'FontFaceSet',
+    'forEach',
+    'method',
+    (native, self, args) => {
+      const cb = args[0];
+      if (typeof cb !== 'function' || !anyOurs(self)) return native();
+      for (const f of visible(self)) {
+        try {
+          Reflect.apply(cb, args[1], [f, f, self]);
+        } catch (e) {
+          throw new NativeThrow(e);
+        }
+      }
+      return undefined;
+    },
+    false,
+  );
+
+  // values()/keys()/entries()/[Symbol.iterator] return native iterators (which in Firefox
+  // have next() but are not themselves iterable). Keep them native: just let their
+  // next() skip our faces.
+  try {
+    const iterProto = Object.getPrototypeOf(waive(P.document.fonts.values()));
+    installOn(
+      iterProto,
+      'FontFaceSetIterator',
+      'next',
+      'method',
+      (native) => {
+        for (;;) {
+          const r = native();
+          const x = X(r);
+          if (!x || x.done) return r;
+          const v = x.value;
+          const face = v && typeof v === 'object' && typeof v.length === 'number' ? v[0] : v; // entries() gives [face, face]
+          if (!ours(face)) return r;
+        }
+      },
+      false,
+    );
+  } catch (e) {
+    debug('FontFaceSet iterator patch', e);
+  }
+
+  // event.fontfaces: a frozen array that is the same object on every read
+  const filtered = new WeakMap<object, any>();
+  install(
+    'FontFaceSetLoadEvent',
+    'fontfaces',
+    'get',
+    (native, self) => {
+      const all = native();
+      const list = fromPageArray(all);
+      if (!list.some(ours)) return all;
+      let cached = filtered.get(waive(self));
+      if (!cached) {
+        cached = P.Object.freeze(pageArray(list.filter((f) => !ours(f))));
+        filtered.set(waive(self), cached);
+      }
+      return cached;
+    },
+    false,
+  );
 }

@@ -8,6 +8,7 @@ import firefox from 'selenium-webdriver/firefox.js';
 
 const root = path.resolve(import.meta.dirname, '../..');
 const pagesDir = path.join(import.meta.dirname, 'pages');
+const fontsDir = path.join(import.meta.dirname, '../fixtures/fonts');
 
 export interface Collected {
   path: string;
@@ -29,13 +30,20 @@ export async function startServer() {
       });
       return;
     }
-    const file = path.join(pagesDir, path.normalize(url.pathname).replace(/^\/+/, ''));
-    if (!file.startsWith(pagesDir) || !existsSync(file)) {
+    const isFont = url.pathname.startsWith('/fonts/');
+    const dir = isFont ? fontsDir : pagesDir;
+    const file = path.join(dir, path.normalize(url.pathname.replace(/^\/fonts\//, '/')).replace(/^\/+/, ''));
+    if (!file.startsWith(dir) || !existsSync(file)) {
       res.statusCode = 404;
       res.end();
       return;
     }
-    res.setHeader('content-type', file.endsWith('.js') ? 'text/javascript' : 'text/html; charset=utf-8');
+    if (isFont) {
+      res.setHeader('content-type', 'font/' + path.extname(file).slice(1));
+      res.setHeader('cache-control', 'max-age=3600');
+    } else res.setHeader('content-type', file.endsWith('.js') ? 'text/javascript' : 'text/html; charset=utf-8');
+    // ?csp: a strict policy like many real sites (no data: fonts, no inline styles from elsewhere).
+    if (url.searchParams.has('csp')) res.setHeader('content-security-policy', "default-src 'self' 'unsafe-inline'; font-src 'self'");
     res.end(readFileSync(file));
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
@@ -89,5 +97,28 @@ export async function realTexts(
   const qs = ids.map((id) => 'id=' + encodeURIComponent(id)).join('&');
   await driver.executeScript(`fetch('/__realdom?${qs}').catch(() => {})`);
   const hit = await waitFor(async () => server.received.slice(before).find((r) => r.path === '/collect/realdom'));
+  return JSON.parse(hit.body);
+}
+
+/** Test build only: replaces the extension's settings (merged into the test settings). */
+export async function setSettings(driver: WebDriver, base: string, patch: Record<string, unknown>) {
+  const json = JSON.stringify({ ...JSON.parse(readFileSync(path.join(import.meta.dirname, 'test-settings.json'), 'utf8')), ...patch });
+  await driver.executeScript(`fetch(arguments[0]).catch(() => {})`, `${base}/__settings?json=${encodeURIComponent(json)}`);
+  await driver.sleep(300);
+}
+
+/** Test build only: the background's font-mode log. */
+export async function fontLog(driver: WebDriver, server: { received: Collected[] }): Promise<string[]> {
+  const before = server.received.length;
+  await driver.executeScript(`fetch('/__fontlog').catch(() => {})`);
+  const hit = await waitFor(async () => server.received.slice(before).find((r) => r.path === '/collect/fontlog'));
+  return JSON.parse(hit.body);
+}
+
+/** Test build only: what the popup would show for the current tab. */
+export async function pageStatus(driver: WebDriver, server: { received: Collected[] }): Promise<any> {
+  const before = server.received.length;
+  await driver.executeScript(`fetch('/__pagestatus').catch(() => {})`);
+  const hit = await waitFor(async () => server.received.slice(before).find((r) => r.path === '/collect/pagestatus'));
   return JSON.parse(hit.body);
 }

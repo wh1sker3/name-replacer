@@ -3,14 +3,15 @@
  * Patches are installed synchronously (so the page can't grab unpatched functions first);
  * they stay inert until something is actually replaced.
  */
-import { isSiteExcluded, defaultSettings } from '../shared/defaults.ts';
+import { defaultSettings, effectiveSettings } from '../shared/defaults.ts';
 import { targetTerms } from '../shared/matcher.ts';
-import { loadSettings, onSettingsChanged, type Message } from '../shared/storage.ts';
+import { loadSettings, onSettingsChanged, type Message, type PageStatus, type PageStatusRequest } from '../shared/storage.ts';
 import type { Settings } from '../shared/types.ts';
 import { installClipboard } from './clipboard.ts';
 import { P, debug } from './env.ts';
 import { installPatches } from './patches.ts';
 import * as replacer from './replacer.ts';
+import { fontReport, isOurFace, startFontMode, stopFontMode } from './fontmode.ts';
 
 let settings: Settings = defaultSettings();
 
@@ -27,11 +28,16 @@ function send(msg: Message) {
   browser.runtime.sendMessage(msg).catch(() => {});
 }
 
-function apply(s: Settings) {
+function apply(all: Settings) {
+  const s = effectiveSettings(all, siteHost());
   settings = s;
-  const active = s.enabled && !isSiteExcluded(s, siteHost());
+  const active = s.enabled;
+  const fontMode = active && s.renderMode === 'font';
+  // Font mode off first, so the replacer doesn't leave text to fonts that are going away.
+  if (!fontMode) stopFontMode();
   if (active) replacer.start(s);
   else replacer.stop();
+  if (fontMode) startFontMode(() => replacer.refreshAll());
 }
 
 /** Names you type yourself may be sent; tell the request guard. */
@@ -58,7 +64,30 @@ if (P) {
   });
   replacer.setNaturalTermsCallback((terms) => send({ type: 'allow', terms }));
   installClipboard(() => settings.copyMode);
+  // Font loading events about only our injected fonts never reach the page. Registered
+  // now, before any page script, so this listener runs first.
+  for (const type of ['loading', 'loadingdone', 'loadingerror']) {
+    document.fonts.addEventListener(type, (ev) => {
+      const faces = (ev as FontFaceSetLoadEvent).fontfaces;
+      if (faces.length && faces.every(isOurFace)) ev.stopImmediatePropagation();
+    });
+  }
   installTypedTracking();
+  if (window === window.top) {
+    browser.runtime.onMessage.addListener((msg: PageStatusRequest) => {
+      if (msg?.type !== 'pageStatus') return;
+      const counts = replacer.countNames();
+      const status: PageStatus = {
+        host: siteHost(),
+        enabled: settings.enabled,
+        mode: settings.renderMode,
+        domNames: counts.dom,
+        fontNames: counts.font,
+        fonts: fontReport(),
+      };
+      return Promise.resolve(status);
+    });
+  }
   loadSettings().then(apply, (e) => debug('settings', e));
   onSettingsChanged(apply);
 }

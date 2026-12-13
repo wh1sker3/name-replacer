@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "",
   "scripts": {
-    "test": "npm run test:unit && npm run test:e2e",
+    "test": "npm run typecheck && npm run test:unit && npm run test:e2e",
     "build": "node build.mjs",
     "watch": "node build.mjs --watch",
     "dev": "node build.mjs && web-ext run -s dist",
@@ -20,6 +20,7 @@
     "@types/node": "^26.6.12",
     "@types/selenium-webdriver": "^4.35.7",
     "esbuild": "^0.28.2",
+    "harfbuzzjs": "^1.6.4",
     "selenium-webdriver": "^4.55.0",
     "typescript": "^7.0.2",
     "web-ext": "^10.10.0"

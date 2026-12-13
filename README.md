@@ -20,6 +20,15 @@ show the browser with `HEADFUL=1`). Selenium downloads geckodriver automatically
 
 To load it manually: `npm run build`, then `about:debugging` → This Firefox → Load Temporary Add-on → `dist/manifest.json`.
 
+## Settings
+
+- **Settings page** (toolbar popup → "Names, defaults & all sites"): the names, the defaults
+  (method, clipboard, request guard, grammar) and a list of per-site settings.
+- **Popup**: what's happening on the current page (names replaced in the text, names drawn by
+  patched fonts, which web fonts could be patched), plus this site's settings.
+- A site setting overrides on/off, method, clipboard and request guard for that site and its
+  subdomains; the most specific entry wins. "Default (…)" means: use the default.
+
 ## How it works
 
 | Layer | File | What it does |
@@ -37,6 +46,31 @@ All of this runs at `document_start`, before any page script, in every frame. Ne
 same-origin `about:blank` iframes get our script synchronously, so a page can't take
 unpatched functions from a fresh iframe.
 
+## Font mode (experimental)
+
+Settings → Behaviour → *Replacement method: Font*. The text stays "Alice" in the DOM;
+modified copies of the site's own web fonts *draw* "Alice" as "Zelda". Page scripts,
+copy/paste and Ctrl+F all see the original, because the original is all there is.
+
+| Step | File | What happens |
+|---|---|---|
+| Capture | `src/background/fonts.ts` | Copies every web font download as it passes by (`filterResponseData`), so there are no extra requests. Cached in IndexedDB. Fonts served from Firefox's memory cache don't pass by; those are downloaded once as a fallback |
+| Decode | `src/font/woff.ts`, `woff2.ts` | WOFF/WOFF2 → TTF/OTF using the browser's built-in deflate/Brotli. No WebAssembly |
+| Patch | `src/font/rules.ts`, `gsub.ts` | Adds OpenType rules: ligature `A l i c e → Z`, then `Z → Z e l d a`, applied by a contextual rule that skips names inside words. Our rules run *before* the font's own (so "Steffi" works despite the "ffi" ligature). All grammar forms and capitalizations; `lang="de"`/`"en"` pick the matching forms via the font's language systems. Everything else in the font stays byte-identical |
+| Install | `src/content/fontmode.ts` | The content script adds the patched faces with the `FontFace` API (binary source: a site's CSP `font-src` can't block it) and hides them from `document.fonts`, its events and iterators |
+| Fallback | `src/content/replacer.ts` | Text replacement keeps covering everything else: system fonts, fonts that fail to download or patch, names with letters the font lacks, `font-feature-settings: "rlig" 0`. A font only takes over text once our copy has verifiably loaded |
+
+Verified with HarfBuzz in the unit tests: the patched font shapes "Alice" into exactly
+the glyphs and positions (incl. kerning) that the original font gives "Zelda". Patched
+fonts also pass OTS, the sanitizer Firefox runs on every web font (checked with
+`pip install opentype-sanitizer`, not part of `npm test`).
+
+Font mode limits:
+- Only works where the site uses its own web fonts. Many big sites use system fonts → text replacement.
+- `letter-spacing` spaces a replaced name as one unit (slightly tighter).
+- Text drawn into a `<canvas>` in that font shows the replacement too.
+- Patched fonts and captured font files are cached in the extension's IndexedDB (up to 80 each), which also means a list of font URLs from sites you visited in font mode.
+
 ## Known limits
 
 - **Layout:** if the replacement has a different length, element sizes change. A page could
@@ -51,5 +85,7 @@ unpatched functions from a fresh iframe.
 - A determined site can still find signs that *some* extension is active (timing, layout,
   rare `selectionchange` events). The goal is that it never receives the replacement names.
 
-The e2e suite (`test/e2e/pages/probe.js`) is effectively a list of the attacks we defend against.
-Add to it when you find a new one.
+The e2e suites (`test/e2e/pages/probe.js`, `test/e2e/fontmode.test.ts`) are effectively a list
+of the attacks we defend against. Add to them when you find a new one.
+
+Test fonts: Lato by Łukasz Dziedzic, SIL Open Font License (`test/fixtures/fonts/Lato-OFL.txt`).

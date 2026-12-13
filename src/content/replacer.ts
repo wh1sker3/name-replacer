@@ -7,6 +7,8 @@ import type { Settings } from '../shared/types.ts';
 import { createOwnRecordsCallback, ourWrite, setOwnObserver } from './observers.ts';
 import { setContainsRegex } from './patches.ts';
 import { applyMatches, collectTexts, entryOf, restore } from './registry.ts';
+import { fontPairs } from '../font/rules.ts';
+import { fontStatusFor } from './fontmode.ts';
 
 /** Elements whose text is not plain rendered text, or ends up in form submissions. */
 const SKIP = new Set([
@@ -40,6 +42,57 @@ let observer: MutationObserver | null = null;
 let observedRoots = new WeakSet<Node>();
 let langCache = new WeakMap<Element, LangKey>();
 let natural: ((terms: string[]) => void) | null = null;
+let currentSettings: Settings | null = null;
+/** Spellings the patched fonts draw, per language (fonts match exact spellings only). */
+let fontForms = new Map<LangKey, Set<string>>();
+
+function fontFormsFor(lang: LangKey): Set<string> {
+  let s = fontForms.get(lang);
+  if (!s) {
+    s = new Set(currentSettings ? fontPairs(currentSettings, lang).map((p) => p.from) : []);
+    fontForms.set(lang, s);
+  }
+  return s;
+}
+
+/** Leave these matches to the patched font? Only if it can draw every one of them. */
+function fontHandles(t: Text, original: string, matches: { start: number; end: number }[], lang: LangKey): boolean {
+  const status = fontStatusFor(t.parentElement);
+  if (!status) return false;
+  const forms = fontFormsFor(lang);
+  return matches.every((m) => {
+    const s = original.slice(m.start, m.end);
+    return forms.has(s) && !status.missing.includes(s);
+  });
+}
+
+/** How many names are replaced in the text, and how many are drawn by patched fonts. */
+export function countNames(): { dom: number; font: number } {
+  let dom = 0;
+  let font = 0;
+  if (!matcher) return { dom, font };
+  const set = new Set<Text>();
+  collect(document, set);
+  for (const t of set) {
+    const e = entryOf(t);
+    if (e) {
+      dom += e.segments.length;
+      continue;
+    }
+    const lang = langOf(t);
+    const matches = matcher.find(t.data, lang);
+    if (matches.length && fontHandles(t, t.data, matches, lang)) font += matches.length;
+  }
+  return { dom, font };
+}
+
+/** Re-checks every text node, e.g. after patched fonts became available. */
+export function refreshAll() {
+  if (!matcher) return;
+  const set = new Set<Text>();
+  collect(document, set);
+  process(set, true);
+}
 
 export function setNaturalTermsCallback(cb: (terms: string[]) => void) {
   natural = cb;
@@ -58,6 +111,8 @@ export function start(settings: Settings) {
   const wasRunning = matcher !== null;
   if (wasRunning) restoreAll();
   matcher = m;
+  currentSettings = settings;
+  fontForms = new Map();
   terms = targetTerms(settings);
   setContainsRegex(containsRegex(terms));
   langCache = new WeakMap();
@@ -205,7 +260,9 @@ function process(texts: Iterable<Text>, force: boolean) {
     if (e && !force) continue;
     const original = e ? e.original : t.data;
     originals.push(original);
-    const matches = m.find(original, langOf(t));
+    const lang = langOf(t);
+    let matches = m.find(original, lang);
+    if (matches.length && fontHandles(t, original, matches, lang)) matches = [];
     if (matches.length || e) work.push({ t, original, had: !!e, matches });
   }
   reportNatural(originals);

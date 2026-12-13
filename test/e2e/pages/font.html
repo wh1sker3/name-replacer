@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>font test</title>
+<style>
+  @font-face { font-family: "TestFont"; src: url(/fonts/Lato-Regular.woff2) format("woff2"); }
+  body { font-family: "TestFont", serif; font-size: 32px; margin: 12px; }
+  span { white-space: nowrap; }
+  .sys { font-family: monospace; }
+  /* A web font that fails to download: its text must stay DOM-replaced. */
+  @font-face { font-family: "Broken"; src: url(/fonts/missing.woff2) format("woff2"); }
+  .broken { font-family: "Broken", monospace; }
+</style>
+<script>
+  // What the page can observe about fonts.
+  window.fontEvents = [];
+  for (const t of ['loading', 'loadingdone', 'loadingerror']) {
+    document.fonts.addEventListener(t, (e) => fontEvents.push(t + ':' + e.fontfaces.map((f) => f.family).join(',')));
+  }
+</script>
+</head>
+<body>
+<p><span id="fa">Hello Alice</span> / <span id="fref">Hello Zelda</span></p>
+<p><span id="fc">ALICE alice Alice Smith</span> / <span id="fcref">ZELDA zelda Zelda Quark</span></p>
+<p lang="de"><span id="fde">Annas Buch</span> / <span id="fderef">Moritz' Buch</span></p>
+<p><span id="mal">Malice</span> / <span id="malref">Malice</span></p>
+<p class="sys"><span id="sys">Alice in monospace</span></p>
+<p class="broken"><span id="broken">Alice in a broken font</span></p>
+</body>
+</html>

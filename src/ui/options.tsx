@@ -1,12 +1,12 @@
 import { render } from 'preact';
 import { useMemo, useState } from 'preact/hooks';
-import { newRule } from '../shared/defaults.ts';
+import { newRule, normalizeHost } from '../shared/defaults.ts';
 import { formsForRule } from '../shared/grammar.ts';
 import { Matcher, type LangKey } from '../shared/matcher.ts';
 import type { Rule, Settings } from '../shared/types.ts';
+import { SiteControls, type Update } from './site.tsx';
 import { useSettings } from './useSettings.ts';
 
-type Update = (fn: (s: Settings) => Settings) => void;
 
 function RuleCard({ rule, settings, update }: { rule: Rule; settings: Settings; update: Update }) {
   const [open, setOpen] = useState(false);
@@ -36,9 +36,9 @@ function RuleCard({ rule, settings, update }: { rule: Rule; settings: Settings; 
           <label>
             Case
             <select value={rule.caseMode} onChange={(e) => set({ caseMode: e.currentTarget.value as Rule['caseMode'] })}>
-              <option value="smart">Smart (as written + ALL CAPS)</option>
-              <option value="exact">Exact</option>
-              <option value="insensitive">Any case</option>
+              <option value="preserve">Any case, keep capitalization (alice → zelda, ALICE → ZELDA)</option>
+              <option value="smart">As written + ALL CAPS only (for names that are also words)</option>
+              <option value="exact">Exactly as written</option>
             </select>
           </label>
           <label class="check">
@@ -130,6 +130,71 @@ function Tester({ settings }: { settings: Settings }) {
   );
 }
 
+function SiteList({ settings, update }: { settings: Settings; update: Update }) {
+  const [draft, setDraft] = useState('');
+  const sites = Object.keys(settings.sites).sort();
+  const add = () => {
+    const host = normalizeHost(draft);
+    if (!host) return;
+    if (!settings.sites[host]) update((s) => ({ ...s, sites: { ...s.sites, [host]: { enabled: false } } }));
+    setDraft('');
+  };
+  return (
+    <section>
+      <h2>Site settings</h2>
+      <p class="sub">Override the defaults for a site. Applies to its subdomains too; the most specific entry wins.</p>
+      {sites.length === 0 ? (
+        <p class="sub">No site settings yet. Add one here or from the toolbar popup on that site.</p>
+      ) : (
+        <table class="sites">
+          <thead>
+            <tr>
+              <th>Site</th>
+              <th>Replace names</th>
+              <th>Method</th>
+              <th>Copying gives</th>
+              <th>Request guard</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {sites.map((key) => (
+              <tr key={key}>
+                <td class="host">{key}</td>
+                <SiteControls settings={settings} siteKey={key} update={update} cells />
+                <td>
+                  <button
+                    class="ghost danger"
+                    title="Remove site settings"
+                    onClick={() =>
+                      update((s) => {
+                        const sites = { ...s.sites };
+                        delete sites[key];
+                        return { ...s, sites };
+                      })
+                    }
+                  >
+                    ✕
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <div class="add-site">
+        <input
+          placeholder="example.com"
+          value={draft}
+          onInput={(e) => setDraft(e.currentTarget.value)}
+          onKeyDown={(e) => e.key === 'Enter' && add()}
+        />
+        <button onClick={add}>+ Add site</button>
+      </div>
+    </section>
+  );
+}
+
 function Options() {
   const [settings, update] = useSettings();
   if (!settings) return null;
@@ -141,7 +206,7 @@ function Options() {
         <h1>Name Replacer</h1>
         <label class="switch">
           <input type="checkbox" checked={settings.enabled} onChange={(e) => set({ enabled: e.currentTarget.checked })} />
-          {settings.enabled ? 'On' : 'Off'}
+          {settings.enabled ? 'On everywhere' : 'Off everywhere'}
         </label>
       </header>
 
@@ -157,20 +222,14 @@ function Options() {
       <Tester settings={settings} />
 
       <section>
-        <h2>Behaviour</h2>
+        <h2>Defaults</h2>
+        <p class="sub">Used on every site unless a site setting below says otherwise.</p>
         <div class="grid">
           <label>
-            Possessive of names ending in s
-            <select value={settings.englishSibilantPossessive} onChange={(e) => set({ englishSibilantPossessive: e.currentTarget.value as Settings['englishSibilantPossessive'] })}>
-              <option value="s's">James's</option>
-              <option value="s'">James'</option>
-            </select>
-          </label>
-          <label>
-            Grammar when page language is unknown
-            <select value={settings.fallbackLanguage} onChange={(e) => set({ fallbackLanguage: e.currentTarget.value as Settings['fallbackLanguage'] })}>
-              <option value="en">English</option>
-              <option value="de">German</option>
+            Method
+            <select value={settings.renderMode} onChange={(e) => set({ renderMode: e.currentTarget.value as Settings['renderMode'] })}>
+              <option value="dom">Text (works everywhere)</option>
+              <option value="font">Font, with text fallback (experimental)</option>
             </select>
           </label>
           <label>
@@ -188,21 +247,32 @@ function Options() {
               <option value="off">Don't check</option>
             </select>
           </label>
+          <label>
+            Possessive of names ending in s
+            <select value={settings.englishSibilantPossessive} onChange={(e) => set({ englishSibilantPossessive: e.currentTarget.value as Settings['englishSibilantPossessive'] })}>
+              <option value="s's">James's</option>
+              <option value="s'">James'</option>
+            </select>
+          </label>
+          <label>
+            Grammar when page language is unknown
+            <select value={settings.fallbackLanguage} onChange={(e) => set({ fallbackLanguage: e.currentTarget.value as Settings['fallbackLanguage'] })}>
+              <option value="en">English</option>
+              <option value="de">German</option>
+            </select>
+          </label>
         </div>
+        <p class="sub">
+          <b>Text</b> replaces names in the page and hides that from the page's scripts. <b>Font</b> leaves the text alone
+          and draws names differently using modified copies of the site's own web fonts; where a site uses system fonts,
+          or a font lacks a letter, it falls back to text replacement.
+        </p>
         <p class="sub">
           The request guard is a safety net. It lets a name through when the site itself shows it or you typed it in that tab.
         </p>
       </section>
 
-      <section>
-        <h2>Disabled on these sites</h2>
-        <textarea
-          rows={4}
-          placeholder="example.com (one per line, includes subdomains)"
-          value={settings.excludedSites.join('\n')}
-          onInput={(e) => set({ excludedSites: e.currentTarget.value.split('\n') })}
-        />
-      </section>
+      <SiteList settings={settings} update={update} />
     </main>
   );
 }

@@ -3,10 +3,11 @@
  * Looks for replacement names in URLs, headers and request bodies, unless the site
  * itself showed that name or you typed it in this tab.
  */
-import { isSiteExcluded } from '../shared/defaults.ts';
+import { effectiveSettings, normalizeSettings } from '../shared/defaults.ts';
 import { targetTerms, termsRegex } from '../shared/matcher.ts';
-import { loadSettings, onSettingsChanged, type GuardEvent, type Message, type StatusResponse } from '../shared/storage.ts';
+import { loadSettings, onSettingsChanged, saveSettings, type GuardEvent, type Message, type StatusResponse } from '../shared/storage.ts';
 import type { Settings } from '../shared/types.ts';
+import { fontLog, handleFontsRequest, setFontSettings } from './fonts.ts';
 
 type WR = typeof browser.webRequest;
 type BeforeRequest = Parameters<WR['onBeforeRequest']['addListener']>[0] extends (d: infer D) => any ? D : never;
@@ -20,6 +21,7 @@ let events: Record<string, GuardEvent[]> = {};
 
 function setSettings(s: Settings) {
   settings = s;
+  setFontSettings(s);
   termRes = targetTerms(s).map((term) => ({ term, re: termsRegex([term])! }));
 }
 
@@ -78,13 +80,14 @@ function hostOf(url: string | undefined): string {
   }
 }
 
-function exempt(d: { url: string; type: string; originUrl?: string; documentUrl?: string }): boolean {
-  if (!settings || settings.guard === 'off' || !settings.enabled || !termRes.length) return true;
-  if (d.originUrl?.startsWith('moz-extension:') || d.documentUrl?.startsWith('moz-extension:')) return true;
+/** The guard mode for this request (site settings applied), or null if it isn't checked. */
+function guardMode(d: { url: string; type: string; originUrl?: string; documentUrl?: string }): 'block' | 'warn' | null {
+  if (!settings || !termRes.length) return null;
+  if (d.originUrl?.startsWith('moz-extension:') || d.documentUrl?.startsWith('moz-extension:')) return null;
   // Typed into the address bar / bookmarks: no page initiated it.
-  if (d.type === 'main_frame' && !d.originUrl) return true;
-  const site = hostOf(d.documentUrl ?? d.originUrl ?? d.url);
-  return isSiteExcluded(settings, site);
+  if (d.type === 'main_frame' && !d.originUrl) return null;
+  const eff = effectiveSettings(settings, hostOf(d.documentUrl ?? d.originUrl ?? d.url));
+  return eff.enabled && eff.guard !== 'off' ? eff.guard : null;
 }
 
 function findTerm(tabId: number, text: string): string | null {
@@ -96,8 +99,8 @@ function findTerm(tabId: number, text: string): string | null {
   return null;
 }
 
-function record(tabId: number, url: string, term: string): browser.webRequest.BlockingResponse {
-  const action = settings!.guard === 'block' ? 'blocked' : 'flagged';
+function record(tabId: number, url: string, term: string, mode: 'block' | 'warn'): browser.webRequest.BlockingResponse {
+  const action = mode === 'block' ? 'blocked' : 'flagged';
   const list = (events[tabId] ??= []);
   list.unshift({ time: Date.now(), url, term, action });
   list.length = Math.min(list.length, 50);
@@ -111,16 +114,18 @@ function record(tabId: number, url: string, term: string): browser.webRequest.Bl
 }
 
 function checkRequest(d: BeforeRequest): browser.webRequest.BlockingResponse {
-  if (exempt(d)) return {};
+  const mode = guardMode(d);
+  if (!mode) return {};
   const term = findTerm(d.tabId, decodeVariants(d.url) + '\n' + bodyText(d));
-  return term ? record(d.tabId, d.url, term) : {};
+  return term ? record(d.tabId, d.url, term, mode) : {};
 }
 
 function checkHeaders(d: BeforeHeaders): browser.webRequest.BlockingResponse {
-  if (exempt(d)) return {};
+  const mode = guardMode(d);
+  if (!mode) return {};
   const values = (d.requestHeaders ?? []).map((h) => h.value ?? '').join('\n');
   const term = findTerm(d.tabId, decodeVariants(values));
-  return term ? record(d.tabId, d.url, term) : {};
+  return term ? record(d.tabId, d.url, term, mode) : {};
 }
 
 browser.webRequest.onBeforeRequest.addListener(
@@ -148,6 +153,9 @@ browser.runtime.onMessage.addListener(async (msg: Message, sender) => {
     }
     return;
   }
+  if (msg.type === 'fonts') {
+    return handleFontsRequest(msg, hostOf(sender.url));
+  }
   if (msg.type === 'status') {
     return { events: events[msg.tabId] ?? [] } satisfies StatusResponse;
   }
@@ -165,13 +173,32 @@ if (__TEST_BUILD__) {
   browser.webRequest.onBeforeRequest.addListener(
     (d) => {
       const url = new URL(d.url);
+      if (url.pathname === '/__settings') {
+        saveSettings(normalizeSettings(JSON.parse(url.searchParams.get('json') ?? '{}')));
+        return { cancel: true };
+      }
+      if (url.pathname === '/__pagestatus') {
+        browser.tabs
+          .sendMessage(d.tabId, { type: 'pageStatus' }, { frameId: 0 })
+          .then((s) => fetch(url.origin + '/collect/pagestatus', { method: 'POST', body: JSON.stringify(s) }));
+        return { cancel: true };
+      }
+      if (url.pathname === '/__fontlog') {
+        fetch(url.origin + '/collect/fontlog', { method: 'POST', body: JSON.stringify([...fontLog, ...((globalThis as any).__errors ?? []).map((e: string) => 'console.error ' + e)]) });
+        return { cancel: true };
+      }
       if (url.pathname !== '/__realdom') return {};
       const ids = url.searchParams.getAll('id');
       browser.scripting
         .executeScript({
           target: { tabId: d.tabId },
           func: (ids: string[]) =>
-            Object.fromEntries(ids.map((id) => [id, id === '#title' ? document.title : (document.getElementById(id)?.textContent ?? null)])),
+            Object.fromEntries(
+              ids.map((id) => [
+                id,
+                id === '#title' ? document.title : id === '#fonts' ? String(document.fonts.size) : (document.getElementById(id)?.textContent ?? null),
+              ]),
+            ),
           args: [ids],
         })
         .then(([res]) => fetch(url.origin + '/collect/realdom', { method: 'POST', body: JSON.stringify(res.result) }));
