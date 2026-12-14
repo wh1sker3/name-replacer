@@ -6,6 +6,11 @@
           "version": "0.1.0",
           "update_link": "https://github.com/wh1sker3/name-replacer/releases/download/v0.1.0/name-replacer-0.1.0.xpi",
           "update_hash": "sha256:1f366e5906cc6d8d779595e661d4a7bb5af931025a1ab1c187237ef13a2bff72"
+        },
+        {
+          "version": "0.2.0",
+          "update_link": "https://github.com/wh1sker3/name-replacer/releases/download/v0.2.0/name-replacer-0.2.0.xpi",
+          "update_hash": "sha256:5481700310e9a398347171ac6e8467f79e18fea2e6e78e40a87678743bd32b38"
         }
       ]
     }
