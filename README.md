@@ -74,8 +74,26 @@ Font mode limits:
 
 ## Known limits
 
-- **Layout:** if the replacement has a different length, element sizes change. A page could
-  notice that something changed (not what changed).
+### What a site that targets this extension can find out
+
+Ordinary sites and trackers don't look for this extension. A site written specifically to
+unmask its users, though, can learn more than you might expect. If that is your situation,
+weigh these before relying on it:
+
+- **Which names you replace.** Replaced names change text width (in both methods). A page can
+  measure many candidate names it renders itself and see which ones changed, which reveals the
+  original names on your list and roughly how long each replacement is.
+- **Which replacement names you use**, with the request guard on *Block*: a page can send
+  requests containing guessed names and see which ones fail. *Flag only* or *Off* avoids this,
+  at the cost of the guard's protection against accidental leaks.
+- **The length of a replacement:** `Selection.getComposedRanges()` offsets and SVG text
+  measurement (`getNumberOfChars()`, `getComputedTextLength()`, …) still report replaced text.
+- **That the extension is active:** timing, layout, and in font mode a second, cookieless
+  download of a font the page loaded (when it isn't cached yet).
+
+### Everything else
+
+- **Layout:** if the replacement has a different length, element sizes change (see above).
 - **Brief flash on load:** settings load asynchronously, so original names might be visible
   for a moment before the first paint on a slow start.
 - **Not replaced:** attributes (tooltips, `alt`, `aria-label`), images, canvas, CSS `content`,
@@ -83,8 +101,8 @@ Font mode limits:
 - **Ranges** that a page puts *inside* a name (not at its edges) may shift to the name's edge.
 - **Guard blind spots:** WebSocket messages, binary/compressed/encrypted payloads, and
   replacement names glued into compound words.
-- A determined site can still find signs that *some* extension is active (timing, layout,
-  rare `selectionchange` events). The goal is that it never receives the replacement names.
+- The goal is that no page can *read* the replacement names through any DOM API; the e2e
+  suites check that. Inference through the channels above is not prevented yet.
 
 The e2e suites (`test/e2e/pages/probe.js`, `test/e2e/fontmode.test.ts`) are effectively a list
 of the attacks we defend against. Add to them when you find a new one.

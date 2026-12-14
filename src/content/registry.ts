@@ -143,10 +143,6 @@ export function reapply(node: Text) {
   e.reverted = false;
 }
 
-export function isRegistered(node: Text) {
-  return entries.has(node);
-}
-
 // ---- offsets: the page thinks in original coordinates, the DOM holds replaced text ----
 
 export function origToRepl(node: Text, offset: number): number {

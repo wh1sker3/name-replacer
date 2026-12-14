@@ -52,10 +52,6 @@ function flushOwnSoon() {
   });
 }
 
-export function isWriting() {
-  return depth > 0;
-}
-
 /** Runs `fn` (which mutates the DOM) so that no MutationObserver sees those mutations. */
 export function ourWrite(fn: () => void) {
   if (depth > 0) {
