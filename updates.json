@@ -4,7 +4,8 @@
       "updates": [
         {
           "version": "0.1.0",
-          "update_link": "https://github.com/wh1sker3/name-replacer/releases/download/v0.1.0/name-replacer-0.1.0.xpi"
+          "update_link": "https://github.com/wh1sker3/name-replacer/releases/download/v0.1.0/name-replacer-0.1.0.xpi",
+          "update_hash": "sha256:1f366e5906cc6d8d779595e661d4a7bb5af931025a1ab1c187237ef13a2bff72"
         }
       ]
     }

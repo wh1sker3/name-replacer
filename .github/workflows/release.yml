@@ -1,0 +1,86 @@
+name: Release
+
+# Push a tag like v0.2.0 (matching "version" in src/static/manifest.json) to release.
+# Only people with write access can push tags; this never runs for pull requests.
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # AMO_JWT_ISSUER / AMO_JWT_SECRET live in this environment, limited to v* tags.
+    environment: release
+    permissions:
+      contents: write # create the release, update updates.json
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+
+      - name: Check tag matches manifest version
+        run: |
+          version=$(jq -r .version src/static/manifest.json)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match manifest version $version"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "ADDON_ID=$(jq -r .browser_specific_settings.gecko.id src/static/manifest.json)" >> "$GITHUB_ENV"
+
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+      - name: Sign with Mozilla (unlisted)
+        env:
+          # web-ext reads these itself, so the secrets never appear on a command line.
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          git archive --format=zip -o "$RUNNER_TEMP/source.zip" HEAD
+          npx web-ext sign \
+            --source-dir dist \
+            --artifacts-dir "$RUNNER_TEMP/signed" \
+            --channel unlisted \
+            --upload-source-code "$RUNNER_TEMP/source.zip" \
+            --approval-timeout 1800000
+          shopt -s nullglob
+          files=("$RUNNER_TEMP"/signed/*.xpi)
+          if [ ${#files[@]} -ne 1 ]; then echo "::error::Expected one signed .xpi"; exit 1; fi
+          mv "${files[0]}" "$RUNNER_TEMP/name-replacer-$VERSION.xpi"
+
+      - name: Create GitHub release
+        run: |
+          gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/name-replacer-$VERSION.xpi" \
+            --verify-tag --title "Name Replacer $VERSION" --generate-notes
+
+      # Last, so installed copies only see the new version once its file is downloadable.
+      - name: Add version to updates.json on main
+        run: |
+          api="repos/$GH_REPO/contents/updates.json"
+          sha=$(gh api "$api?ref=main" --jq .sha)
+          gh api "$api?ref=main" -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/updates.json"
+          link="https://github.com/$GH_REPO/releases/download/$GITHUB_REF_NAME/name-replacer-$VERSION.xpi"
+          hash="sha256:$(sha256sum "$RUNNER_TEMP/name-replacer-$VERSION.xpi" | cut -d' ' -f1)"
+          jq --arg id "$ADDON_ID" --arg v "$VERSION" --arg l "$link" --arg h "$hash" \
+            '.addons[$id].updates |= ([.[] | select(.version != $v)] + [{version: $v, update_link: $l, update_hash: $h}])' \
+            "$RUNNER_TEMP/updates.json" > "$RUNNER_TEMP/updates.new.json"
+          gh api -X PUT "$api" \
+            -f message="Add $VERSION to updates.json" \
+            -f content="$(base64 -w0 "$RUNNER_TEMP/updates.new.json")" \
+            -f sha="$sha" -f branch=main
