@@ -1,0 +1,12 @@
+{
+  "addons": {
+    "name-replacer@wh1sker3": {
+      "updates": [
+        {
+          "version": "0.1.0",
+          "update_link": "https://github.com/wh1sker3/name-replacer/releases/download/v0.1.0/name-replacer-0.1.0.xpi"
+        }
+      ]
+    }
+  }
+}
