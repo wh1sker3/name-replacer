@@ -6,6 +6,7 @@
 import { before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import zlib from 'node:zlib';
 import path from 'node:path';
 import * as hb from 'harfbuzzjs';
 import { defaultSettings, newRule } from '../../src/shared/defaults.ts';
@@ -160,5 +161,64 @@ describe('edge cases', () => {
   test('swaps do not chain', async () => {
     const { shape } = await patched([{ from: 'Alice', to: 'Bob' }, { from: 'Bob', to: 'Alice' }]);
     looksLike(shape, 'Alice met Bob', 'Bob met Alice');
+  });
+});
+
+describe('hostile fonts (from web pages) are refused without exhausting memory', () => {
+  const u32 = (v: number) => [(v >>> 24) & 255, (v >>> 16) & 255, (v >>> 8) & 255, v & 255];
+  const u16 = (v: number) => [(v >>> 8) & 255, v & 255];
+  const base128 = (v: number) => {
+    const out = [v & 0x7f];
+    for (v >>>= 7; v; v >>>= 7) out.unshift((v & 0x7f) | 0x80);
+    return out;
+  };
+
+  /** WOFF 1.0 with one 'name' table. */
+  function woff1(data: Uint8Array, origLength: number) {
+    const head = [...[0x77, 0x4f, 0x46, 0x46], ...u32(0x00010000), ...u32(64 + data.length), ...u16(1), ...new Array(30).fill(0)];
+    const entry = [...[0x6e, 0x61, 0x6d, 0x65], ...u32(64), ...u32(data.length), ...u32(origLength), ...u32(0)];
+    return new Uint8Array([...head, ...entry, ...data]);
+  }
+
+  /** WOFF2 with the given table directory and brotli-compressed data. */
+  function woff2(directory: number[], compressed: Uint8Array, numTables: number) {
+    const head = [...[0x77, 0x4f, 0x46, 0x32], ...u32(0x00010000), ...u32(0), ...u16(numTables), ...u16(0), ...u32(0), ...u32(compressed.length), ...new Array(24).fill(0)];
+    return new Uint8Array([...head, ...directory, ...compressed]);
+  }
+
+  const bomb = (n: number) => new Uint8Array(Buffer.alloc(n));
+
+  test('WOFF: deflate bomb stops at the declared table size', async () => {
+    const data = new Uint8Array(zlib.deflateSync(bomb(16 * 1024 * 1024)));
+    await assert.rejects(toSfnt(woff1(data, 100_000)), /exceeds 100000 bytes/);
+  });
+
+  test('WOFF: absurd declared size', async () => {
+    const data = new Uint8Array(zlib.deflateSync(bomb(10)));
+    await assert.rejects(toSfnt(woff1(data, 0xffffffff)), /too large/);
+  });
+
+  test('WOFF2: brotli bomb stops at the declared table sizes', async () => {
+    const compressed = new Uint8Array(zlib.brotliCompressSync(bomb(16 * 1024 * 1024)));
+    const directory = [5, ...base128(1000)]; // 'name', untransformed
+    await assert.rejects(toSfnt(woff2(directory, compressed, 1)), /exceeds 1000 bytes/);
+  });
+
+  test('WOFF2: absurd declared size', async () => {
+    const compressed = new Uint8Array(zlib.brotliCompressSync(bomb(10)));
+    const directory = [5, ...base128(0xfffffff)];
+    await assert.rejects(toSfnt(woff2(directory, compressed, 1)), /too large/);
+  });
+
+  test('WOFF2: glyph claiming millions of points without data', async () => {
+    // One glyph with 1000 contours of 65535 points each, but no flag bytes at all.
+    const nContours = u16(1000);
+    const nPoints = new Array(1000).fill([253, 0xff, 0xff]).flat();
+    const bbox = [0, 0, 0, 0];
+    const sizes = [nContours.length, nPoints.length, 0, 0, 0, bbox.length, 0];
+    const glyf = [...u16(0), ...u16(0), ...u16(1), ...u16(0), ...sizes.flatMap(u32), ...nContours, ...nPoints, ...bbox];
+    const directory = [10, ...base128(0), ...base128(glyf.length), 11, ...base128(0), ...base128(0)]; // transformed glyf + loca
+    const compressed = new Uint8Array(zlib.brotliCompressSync(new Uint8Array(glyf)));
+    await assert.rejects(toSfnt(woff2(directory, compressed, 2)), /more points than flags/);
   });
 });

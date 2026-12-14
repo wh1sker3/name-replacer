@@ -2,7 +2,7 @@
  * WOFF2 → sfnt (W3C WOFF2 spec). Brotli comes from the platform (DecompressionStream);
  * the rest is undoing the glyf/loca and hmtx transforms.
  */
-import { Reader, Writer } from './binary.ts';
+import { MAX_SFNT_BYTES, Reader, Writer, decompress } from './binary.ts';
 import type { Sfnt } from './sfnt.ts';
 
 const KNOWN_TAGS = [
@@ -73,11 +73,6 @@ class Stream {
   }
 }
 
-async function brotli(data: Uint8Array): Promise<Uint8Array> {
-  const stream = new Blob([data as BlobPart]).stream().pipeThrough(new DecompressionStream('brotli' as CompressionFormat));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
-}
-
 interface Entry {
   tag: string;
   transform: number;
@@ -108,7 +103,10 @@ export async function parseWoff2(bytes: Uint8Array): Promise<Sfnt> {
     entries.push({ tag, transform: transformed ? 1 : 0, origLength, length });
   }
 
-  const data = await brotli(bytes.subarray(s.pos, s.pos + compressedSize));
+  // The tables' declared lengths are exactly what the stream decompresses to: stop beyond that.
+  const expected = entries.reduce((sum, e) => sum + e.length, 0);
+  if (expected > MAX_SFNT_BYTES) throw new RangeError('WOFF2: font too large');
+  const data = await decompress(bytes.subarray(s.pos, s.pos + compressedSize), 'brotli', expected);
   const raw = new Map<string, Uint8Array>();
   let o = 0;
   for (const e of entries) {
@@ -192,6 +190,7 @@ function reconstructGlyf(t: Uint8Array): { glyf: Uint8Array; loca: Uint8Array; x
         else if (flags & 0x0080) compositeS.pos += 8;
         if (flags & 0x0100) haveInstructions = true;
       } while (flags & 0x0020);
+      if (compositeS.pos > compositeS.end) throw new RangeError('WOFF2 stream overrun');
       const components = t.subarray(start, compositeS.pos);
       out.u16(0xffff);
       for (const v of bbox) out.u16(v & 0xffff);
@@ -213,6 +212,8 @@ function reconstructGlyf(t: Uint8Array): { glyf: Uint8Array; loca: Uint8Array; x
       total += nPointsS.u255();
       endPts.push(total - 1);
     }
+    // Every point takes one flag byte: refuse counts the data can't back (before allocating).
+    if (nContours < 0 || total > flagS.end - flagS.pos) throw new RangeError('WOFF2: more points than flags');
     const xs = new Int32Array(total);
     const ys = new Int32Array(total);
     const on = new Uint8Array(total);

@@ -1,18 +1,14 @@
 /** Turns whatever a site serves (TTF/OTF, WOFF, WOFF2) into a plain sfnt. */
-import { Reader } from './binary.ts';
+import { MAX_SFNT_BYTES, Reader, decompress } from './binary.ts';
 import { buildSfnt, isSfnt, parseSfnt, type Sfnt } from './sfnt.ts';
 import { parseWoff2 } from './woff2.ts';
-
-async function inflate(data: Uint8Array): Promise<Uint8Array> {
-  const stream = new Blob([data as BlobPart]).stream().pipeThrough(new DecompressionStream('deflate'));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
-}
 
 async function parseWoff1(bytes: Uint8Array): Promise<Sfnt> {
   const r = new Reader(bytes);
   const flavor = r.u32(4);
   const numTables = r.u16(12);
   const tables = new Map<string, Uint8Array>();
+  let total = 0;
   for (let i = 0; i < numTables; i++) {
     const e = 44 + i * 20;
     const tag = r.tag(e);
@@ -20,7 +16,10 @@ async function parseWoff1(bytes: Uint8Array): Promise<Sfnt> {
     const compLength = r.u32(e + 8);
     const origLength = r.u32(e + 12);
     const data = r.slice(offset, compLength);
-    tables.set(tag, compLength < origLength ? await inflate(data) : data);
+    // origLength is the table's declared size: inflate no further than that.
+    total += origLength;
+    if (total > MAX_SFNT_BYTES) throw new RangeError('WOFF: font too large');
+    tables.set(tag, compLength < origLength ? await decompress(data, 'deflate', origLength) : data);
   }
   return { flavor, tables };
 }

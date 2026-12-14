@@ -96,3 +96,40 @@ export class Writer {
     return this.buf.slice(0, this.pos);
   }
 }
+
+/**
+ * Hard ceiling for a decoded font (any font a site really serves is far smaller). Fonts come
+ * from web pages, so their headers are untrusted: never decompress or allocate more than this.
+ */
+export const MAX_SFNT_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Decompresses with the platform's DecompressionStream, but stops as soon as the output
+ * would exceed `limit` (a compression bomb must not exhaust memory).
+ */
+export async function decompress(data: Uint8Array, format: string, limit: number): Promise<Uint8Array> {
+  const max = Math.min(limit, MAX_SFNT_BYTES);
+  const reader = new Blob([data as BlobPart])
+    .stream()
+    .pipeThrough(new DecompressionStream(format as CompressionFormat))
+    .getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel().catch(() => {});
+      throw new RangeError(`decompressed data exceeds ${max} bytes`);
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(size);
+  let o = 0;
+  for (const c of chunks) {
+    out.set(c, o);
+    o += c.byteLength;
+  }
+  return out;
+}
