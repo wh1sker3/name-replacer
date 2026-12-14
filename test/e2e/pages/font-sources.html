@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>font sources</title>
+<script>
+  // Like most real sites: fonts from another origin (a CDN), and font rules in a
+  // stylesheet from that origin. "localhost" vs "127.0.0.1" makes it cross-origin.
+  const other = `http://localhost:${location.port}`;
+  document.write(`<style>
+    @import url(${other}/import.css);
+    @font-face { font-family: "CrossFont"; src: url(${other}/fonts/Lato-Regular.woff2?cross) format("woff2"); }
+  </style>`);
+</script>
+<style>
+  body { font-size: 32px; margin: 12px; }
+  .cross { font-family: "CrossFont", serif; }
+  .import { font-family: "ImportFont", serif; }
+  span { white-space: nowrap; }
+</style>
+</head>
+<body>
+<p class="cross"><span id="cross">Hello Alice</span> / <span id="crossref">Hello Zelda</span></p>
+<p class="import"><span id="import">Hello Alice</span> / <span id="importref">Hello Zelda</span></p>
+</body>
+</html>

@@ -7,7 +7,8 @@ import { effectiveSettings, normalizeSettings } from '../shared/defaults.ts';
 import { targetTerms, termsRegex } from '../shared/matcher.ts';
 import { loadSettings, onSettingsChanged, saveSettings, type GuardEvent, type Message, type StatusResponse } from '../shared/storage.ts';
 import type { Settings } from '../shared/types.ts';
-import { fontLog, handleFontsRequest, setFontSettings } from './fonts.ts';
+import { clearFontCache, fontCacheInfo, fontLog, handleFontsRequest, setFontSettings } from './fonts.ts';
+import { closeForTest } from './idb.ts';
 
 type WR = typeof browser.webRequest;
 type BeforeRequest = Parameters<WR['onBeforeRequest']['addListener']>[0] extends (d: infer D) => any ? D : never;
@@ -154,7 +155,11 @@ browser.runtime.onMessage.addListener(async (msg: Message, sender) => {
     return;
   }
   if (msg.type === 'fonts') {
-    return handleFontsRequest(msg, hostOf(sender.url));
+    return handleFontsRequest(msg, sender.url);
+  }
+  // Only the extension's own pages (the popup) manage the cache, never a content script.
+  if ((msg.type === 'fontCache' || msg.type === 'clearFontCache') && !sender.tab && typeof msg.site === 'string' && msg.site) {
+    return msg.type === 'fontCache' ? fontCacheInfo(msg.site) : clearFontCache(msg.site);
   }
   if (msg.type === 'status') {
     return { events: events[msg.tabId] ?? [] } satisfies StatusResponse;
@@ -181,6 +186,33 @@ if (__TEST_BUILD__) {
         browser.tabs
           .sendMessage(d.tabId, { type: 'pageStatus' }, { frameId: 0 })
           .then((s) => fetch(url.origin + '/collect/pagestatus', { method: 'POST', body: JSON.stringify(s) }));
+        return { cancel: true };
+      }
+      if (url.pathname === '/__fontcache' || url.pathname === '/__clearfontcache') {
+        const clear = url.pathname === '/__clearfontcache';
+        (clear ? clearFontCache : fontCacheInfo)(url.hostname).then(async (r) => {
+          await fetch(url.origin + '/collect/' + url.pathname.slice(3), { method: 'POST', body: JSON.stringify(r) });
+          if (clear) browser.tabs.reload(d.tabId, { bypassCache: true }); // as the popup does
+        });
+        return { cancel: true };
+      }
+      if (url.pathname === '/__idbv1') {
+        // Replace the font cache with one as 0.1.0 left it (version 1, no site lists).
+        (async () => {
+          await closeForTest();
+          await new Promise((r) => (indexedDB.deleteDatabase('name-replacer-fonts').onsuccess = r));
+          const open = indexedDB.open('name-replacer-fonts', 1);
+          open.onupgradeneeded = () => {
+            for (const s of ['raw', 'patched']) open.result.createObjectStore(s).createIndex('time', 'time');
+          };
+          const db = await new Promise<IDBDatabase>((r) => (open.onsuccess = () => r(open.result)));
+          const tx = db.transaction(['raw', 'patched'], 'readwrite');
+          tx.objectStore('raw').put({ value: new Uint8Array(8), time: Date.now() }, 'https://old.example/font.woff2');
+          tx.objectStore('patched').put({ value: { bytes: null, format: 'truetype', missing: [] }, time: Date.now() }, 'abc:def');
+          await new Promise((r) => (tx.oncomplete = r));
+          db.close();
+          await fetch(url.origin + '/collect/idbv1', { method: 'POST', body: 'ok' });
+        })();
         return { cancel: true };
       }
       if (url.pathname === '/__fontlog') {

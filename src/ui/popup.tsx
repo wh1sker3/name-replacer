@@ -1,11 +1,77 @@
 import { render } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { siteEntry } from '../shared/defaults.ts';
-import type { PageStatus, StatusResponse } from '../shared/storage.ts';
+import type { FontCacheInfo, FontTiming, PageStatus, StatusResponse } from '../shared/storage.ts';
 import { SiteControls } from './site.tsx';
 import { useSettings } from './useSettings.ts';
 
 type Load<T> = { state: 'loading' } | { state: 'ok'; value: T } | { state: 'unavailable' };
+
+const ms = (v: number) => (v < 1 ? '<1 ms' : v < 1000 ? `${Math.round(v)} ms` : `${(v / 1000).toFixed(1)} s`);
+const num = (n: number) => n.toLocaleString();
+
+/** One line per font family: its faces' timings summed up. */
+interface FamilyTime {
+  ms: number;
+  faces: number;
+  fresh: boolean; // patched now (not from the patch cache)
+  downloaded: boolean; // the extension had to download it again
+  notLoaded: boolean; // the page never loaded it, so it's left to text
+}
+
+function byFamily(fonts: FontTiming[]): Map<string, FamilyTime> {
+  const out = new Map<string, FamilyTime>();
+  for (const f of fonts) {
+    const t = out.get(f.family) ?? { ms: 0, faces: 0, fresh: false, downloaded: false, notLoaded: false };
+    t.ms += f.ms;
+    t.faces++;
+    t.fresh ||= f.patch === 'new';
+    t.downloaded ||= f.source === 'network';
+    t.notLoaded ||= f.source === 'not loaded by page';
+    out.set(f.family, t);
+  }
+  return out;
+}
+
+function familyNote(t: FamilyTime | undefined, failed: boolean, missing: number): string {
+  const parts: string[] = [];
+  if (t && t.faces > 1) parts.push(`${t.faces} faces`);
+  if (failed) parts.push(t?.notLoaded ? 'not loaded by page, using text' : "couldn't patch, using text");
+  else if (t) parts.push((t.fresh ? 'patched' : 'cached') + (t.downloaded ? ', downloaded' : ''));
+  if (missing) parts.push(`${missing} forms via text`);
+  return parts.join(' · ');
+}
+
+function FontList({ fonts, timings }: { fonts: PageStatus['fonts']; timings: FontTiming[] }) {
+  const times = byFamily(timings);
+  const active = fonts.filter((f) => f.state === 'active').length;
+  const rows = [...fonts].sort((a, b) => (a.state === b.state ? a.family.localeCompare(b.family) : a.state === 'active' ? -1 : 1));
+  const list = (
+    <ul class="fonts">
+      {rows.map((f) => {
+        const t = times.get(f.family);
+        return (
+          <li key={f.family} class={f.state === 'failed' ? 'failed' : ''} title={timings.filter((x) => x.family === f.family).map((x) => x.url).join('\n')}>
+            <span>
+              {f.state === 'active' ? '✓' : '✕'} {f.family} <span class="sub">{familyNote(t, f.state === 'failed', f.missing)}</span>
+            </span>
+            <span>{t ? ms(t.ms) : ''}</span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+  // Short lists stay open; long ones would make the popup scroll.
+  if (rows.length <= 3) return list;
+  return (
+    <details class="fonts">
+      <summary>
+        {active} of {rows.length} web fonts patched
+      </summary>
+      {list}
+    </details>
+  );
+}
 
 function PageState({ status }: { status: Load<PageStatus> }) {
   if (status.state === 'loading') return <p class="sub">Checking this page…</p>;
@@ -13,7 +79,7 @@ function PageState({ status }: { status: Load<PageStatus> }) {
   const s = status.value;
   if (!s.enabled) return <p class="state off">Off on this page</p>;
   const activeFonts = s.fonts.filter((f) => f.state === 'active');
-  const failedFonts = s.fonts.filter((f) => f.state === 'failed');
+  const t = s.timings;
   return (
     <div class="state">
       <div class="state-row">
@@ -26,22 +92,65 @@ function PageState({ status }: { status: Load<PageStatus> }) {
           {s.fontNames ? `${s.fontNames} name${s.fontNames === 1 ? '' : 's'} drawn by patched fonts` : activeFonts.length ? 'ready, no names in these fonts' : 'no usable web fonts here'}
         </div>
       )}
-      {s.mode === 'font' && (activeFonts.length > 0 || failedFonts.length > 0) && (
-        <ul class="fonts">
-          {activeFonts.map((f) => (
-            <li key={f.family}>
-              ✓ {f.family}
-              {f.missing ? <span class="sub"> ({f.missing} forms need text fallback)</span> : null}
-            </li>
-          ))}
-          {failedFonts.map((f) => (
-            <li key={f.family} class="sub">
-              ✕ {f.family}: couldn't patch, using text
-            </li>
-          ))}
-        </ul>
-      )}
+      {s.mode === 'font' && s.fonts.length > 0 && <FontList fonts={s.fonts} timings={t?.fonts ?? []} />}
       {!s.domNames && !s.fontNames && <p class="sub">No names found on this page.</p>}
+      {t && (
+        <div class="timings">
+          <div class="timing-row">
+            <span>First pass</span>
+            <span>{t.firstPassMs === null ? '–' : ms(t.firstPassMs)}</span>
+          </div>
+          <div class="timing-row">
+            <span>Page changes ({num(t.updates)})</span>
+            <span>{ms(t.updatesMs)}</span>
+          </div>
+          <div class="timing-row" title="Text reads by the page's scripts through the hidden patches, and the extra time they cost">
+            <span>Page reads ({num(t.reads)})</span>
+            <span>+{ms(t.readsMs)}</span>
+          </div>
+          {s.mode === 'font' && (
+            <div class="timing-row" title="From asking for patched fonts until they were active (per-font times are in the list above)">
+              <span>Fonts ready</span>
+              <span>{t.fontReadyMs === null ? (t.fonts.length ? 'not yet' : '–') : ms(t.fontReadyMs)}</span>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** This site's font cache (font mode), with a button to forget it. */
+function CacheRow({ site, tabId, onReload }: { site: string; tabId: number; onReload: () => void }) {
+  const [info, setInfo] = useState<FontCacheInfo | null>(null);
+  const [cleared, setCleared] = useState(false);
+  useEffect(() => {
+    setCleared(false);
+    browser.runtime.sendMessage({ type: 'fontCache', site }).then(setInfo, () => setInfo(null));
+  }, [site]);
+  if (!info) return null;
+  const empty = info.fonts + info.patched === 0;
+  // Firefox may still hold the fonts in its own memory cache, and then the page wouldn't
+  // download them again for us to capture. A reload that bypasses the cache does.
+  const clear = async () => {
+    await browser.runtime.sendMessage({ type: 'clearFontCache', site });
+    setInfo({ fonts: 0, patched: 0 });
+    setCleared(true);
+    await browser.tabs.reload(tabId, { bypassCache: true });
+    onReload();
+  };
+  return (
+    <div class="cache-row" title="Captured web fonts and their patched copies (font mode), kept to show this site faster">
+      <span class="sub">
+        {cleared
+          ? 'Cleared, page reloaded'
+          : empty
+            ? 'No fonts cached for this site'
+            : `Font cache: ${info.fonts} font${info.fonts === 1 ? '' : 's'}, ${info.patched} patched`}
+      </span>
+      <button class="ghost" disabled={empty} onClick={clear} title="Forgets this site's fonts and reloads the page, so they are captured and patched again">
+        Clear &amp; reload
+      </button>
     </div>
   );
 }
@@ -109,6 +218,7 @@ function Popup() {
             </h2>
             {entry && entry.key !== tab.host && <p class="sub">Set for {entry.key}, also applies here.</p>}
             <SiteControls settings={settings} siteKey={siteKey} update={update} />
+            <CacheRow site={siteKey} tabId={tab.id} onReload={() => setTimeout(() => refresh(tab.id), 1500)} />
           </section>
         </>
       ) : (

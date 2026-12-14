@@ -1,0 +1,33 @@
+{
+  "enabled": true,
+  "renderMode": "dom",
+  "rules": [
+    {
+      "id": "k3j9x2ab",
+      "enabled": true,
+      "from": "Alice Smith",
+      "to": "Zelda Quark",
+      "caseMode": "preserve",
+      "wholeWord": true,
+      "grammar": { "en": true, "de": true },
+      "compoundPrefix": false,
+      "extraForms": [{ "from": "Ali", "to": "Zel" }]
+    },
+    {
+      "id": "p0q8r7st",
+      "enabled": false,
+      "from": "Anna",
+      "to": "Moritz",
+      "caseMode": "smart",
+      "wholeWord": true,
+      "grammar": { "en": false, "de": true },
+      "compoundPrefix": true,
+      "extraForms": []
+    }
+  ],
+  "englishSibilantPossessive": "s'",
+  "fallbackLanguage": "de",
+  "copyMode": "displayed",
+  "guard": "warn",
+  "sites": { "example.com": { "enabled": false }, "docs.example.org": { "renderMode": "font", "guard": "off" } }
+}

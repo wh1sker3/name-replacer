@@ -12,6 +12,7 @@ import { P, debug } from './env.ts';
 import { installPatches } from './patches.ts';
 import * as replacer from './replacer.ts';
 import { fontReport, isOurFace, startFontMode, stopFontMode } from './fontmode.ts';
+import { timings } from './metrics.ts';
 
 let settings: Settings = defaultSettings();
 
@@ -84,6 +85,7 @@ if (P) {
         domNames: counts.dom,
         fontNames: counts.font,
         fonts: fontReport(),
+        timings: timings(),
       };
       return Promise.resolve(status);
     });

@@ -25,7 +25,8 @@ To load it manually: `npm run build`, then `about:debugging` → This Firefox �
 - **Settings page** (toolbar popup → "Names, defaults & all sites"): the names, the defaults
   (method, clipboard, request guard, grammar) and a list of per-site settings.
 - **Popup**: what's happening on the current page (names replaced in the text, names drawn by
-  patched fonts, which web fonts could be patched), plus this site's settings.
+  patched fonts, which web fonts could be patched), timings (first pass, keeping up with page
+  changes, extra time page reads cost, fonts ready and per-font patch time), plus this site's settings.
 - A site setting overrides on/off, method, clipboard and request guard for that site and its
   subdomains; the most specific entry wins. "Default (…)" means: use the default.
 
@@ -46,15 +47,15 @@ All of this runs at `document_start`, before any page script, in every frame. Ne
 same-origin `about:blank` iframes get our script synchronously, so a page can't take
 unpatched functions from a fresh iframe.
 
-## Font mode (experimental)
+## Font mode (default)
 
-Settings → Behaviour → *Replacement method: Font*. The text stays "Alice" in the DOM;
+The default method (Settings → Defaults → *Method*; "Text only" switches it off). The text stays "Alice" in the DOM;
 modified copies of the site's own web fonts *draw* "Alice" as "Zelda". Page scripts,
 copy/paste and Ctrl+F all see the original, because the original is all there is.
 
 | Step | File | What happens |
 |---|---|---|
-| Capture | `src/background/fonts.ts` | Copies every web font download as it passes by (`filterResponseData`), so there are no extra requests. Cached in IndexedDB. Fonts served from Firefox's memory cache don't pass by; those are downloaded once as a fallback |
+| Capture | `src/background/fonts.ts` | Copies every web font download as it passes by (`filterResponseData`), so there are no extra requests. Cached in IndexedDB. Fonts served from Firefox's memory cache don't pass by; those are downloaded once as a fallback, but only URLs the page itself downloaded (its resource timing list), only http(s), and never local-network addresses from a public page. So a page can't make the extension fetch anything it didn't load itself |
 | Decode | `src/font/woff.ts`, `woff2.ts` | WOFF/WOFF2 → TTF/OTF using the browser's built-in deflate/Brotli. No WebAssembly |
 | Patch | `src/font/rules.ts`, `gsub.ts` | Adds OpenType rules: ligature `A l i c e → Z`, then `Z → Z e l d a`, applied by a contextual rule that skips names inside words. Our rules run *before* the font's own (so "Steffi" works despite the "ffi" ligature). All grammar forms and capitalizations; `lang="de"`/`"en"` pick the matching forms via the font's language systems. Everything else in the font stays byte-identical |
 | Install | `src/content/fontmode.ts` | The content script adds the patched faces with the `FontFace` API (binary source: a site's CSP `font-src` can't block it) and hides them from `document.fonts`, its events and iterators |

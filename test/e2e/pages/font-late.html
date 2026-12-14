@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>late font</title>
+<script>
+  // A font nothing uses at first, at a URL no cache has seen: it only downloads once the
+  // text below needs it (like most sites' fonts, which load after the page is parsed).
+  document.write(`<style>@font-face { font-family: "LateFont"; src: url(/fonts/Lato-Regular.woff2?v=${Date.now()}) format("woff2"); }</style>`);
+  setTimeout(() => document.body.classList.add('late'), 1000);
+</script>
+<style>
+  body { font-size: 32px; margin: 12px; font-family: serif; }
+  body.late { font-family: "LateFont", serif; }
+  span { white-space: nowrap; }
+</style>
+</head>
+<body>
+<p><span id="fa">Hello Alice</span> / <span id="fref">Hello Zelda</span></p>
+</body>
+</html>

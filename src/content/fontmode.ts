@@ -6,6 +6,7 @@
 import { MARKER_FEATURE, facesFromRules, faceKey, firstFamily, normFamily } from '../shared/fontfaces.ts';
 import type { FaceSpec, FamilyStatus, FontsRequest, FontsResponse, PatchedFace } from '../shared/storage.ts';
 import { P, debug } from './env.ts';
+import * as metrics from './metrics.ts';
 
 declare function cloneInto<T>(obj: T, target: object): T;
 
@@ -128,12 +129,15 @@ function collectFaces(): { faces: FaceSpec[]; sheets: string[] } {
 async function sync(force = false) {
   if (!active) return;
   const { faces, sheets } = collectFaces();
-  const signature = JSON.stringify([faces.map(faceKey), sheets]);
+  // Fonts download only once text needs them, often after our first request (which then
+  // finds nothing to patch). So ask again whenever more of the page's fonts have loaded.
+  const signature = JSON.stringify([faces.map(faceKey), sheets, pageFontsLoaded()]);
   if (!force && signature === lastSignature) return;
   lastSignature = signature;
   if (!faces.length && !sheets.length) return;
 
-  const req: FontsRequest = { type: 'fonts', faces, sheets };
+  const req: FontsRequest = { type: 'fonts', faces, sheets, loaded: loadedUrls() };
+  metrics.fontRequestStarted();
   let res: FontsResponse;
   try {
     res = await browser.runtime.sendMessage(req);
@@ -157,7 +161,33 @@ async function sync(force = false) {
     missing: s.missing.length,
   }));
   generation++;
+  metrics.fontsReady(res.timings ?? []);
   onChange?.();
+}
+
+/** How many of the page's own font faces have finished loading. */
+function pageFontsLoaded(): number {
+  let n = 0;
+  document.fonts.forEach((f) => {
+    if (f.status === 'loaded' && !isOurFace(f)) n++;
+  });
+  return n;
+}
+
+/**
+ * What the page itself downloaded (fonts, stylesheets): the background only fetches these.
+ * If the page clears its resource timing list, font mode just falls back to text there.
+ */
+function loadedUrls(): string[] {
+  try {
+    return performance
+      .getEntriesByType('resource')
+      .map((e) => e.name)
+      .filter((u) => /^https?:/.test(u))
+      .slice(-1000);
+  } catch {
+    return [];
+  }
 }
 
 function schedule(force = false) {
@@ -195,4 +225,5 @@ export function stopFontMode() {
   observer?.disconnect();
   observer = null;
   removeOurFaces();
+  metrics.fontModeStopped();
 }

@@ -19,8 +19,11 @@ export interface Collected {
 /** Serves the test pages and records everything the pages send back. */
 export async function startServer() {
   const received: Collected[] = [];
+  /** Every path the server was asked for (to check what was NOT requested). */
+  const requested: string[] = [];
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://x');
+    requested.push(url.pathname);
     if (url.pathname.startsWith('/collect/')) {
       let body = '';
       req.on('data', (c) => (body += c));
@@ -41,14 +44,15 @@ export async function startServer() {
     if (isFont) {
       res.setHeader('content-type', 'font/' + path.extname(file).slice(1));
       res.setHeader('cache-control', 'max-age=3600');
-    } else res.setHeader('content-type', file.endsWith('.js') ? 'text/javascript' : 'text/html; charset=utf-8');
+      res.setHeader('access-control-allow-origin', '*'); // fonts from another origin need CORS
+    } else res.setHeader('content-type', file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html; charset=utf-8');
     // ?csp: a strict policy like many real sites (no data: fonts, no inline styles from elsewhere).
     if (url.searchParams.has('csp')) res.setHeader('content-security-policy', "default-src 'self' 'unsafe-inline'; font-src 'self'");
     res.end(readFileSync(file));
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   const { port } = server.address() as AddressInfo;
-  return { base: `http://127.0.0.1:${port}`, received, close: () => server.close() };
+  return { base: `http://127.0.0.1:${port}`, received, requested, close: () => server.close() };
 }
 
 /** Packs dist-test/ (built with --test) into an .xpi. */
@@ -61,9 +65,10 @@ export function packExtension(): string {
   return xpi;
 }
 
-export async function startFirefox(withExtension = true): Promise<WebDriver> {
+export async function startFirefox(withExtension = true, prefs: Record<string, string | number | boolean> = {}): Promise<WebDriver> {
   const opts = new firefox.Options();
   if (!process.env.HEADFUL) opts.addArguments('-headless');
+  for (const [k, v] of Object.entries(prefs)) opts.setPreference(k, v);
   const bin = process.env.FIREFOX_BIN ?? '/Applications/Firefox.app/Contents/MacOS/firefox';
   if (existsSync(bin)) opts.setBinary(bin);
   const driver = await new Builder().forBrowser('firefox').setFirefoxOptions(opts).build();
@@ -105,6 +110,15 @@ export async function setSettings(driver: WebDriver, base: string, patch: Record
   const json = JSON.stringify({ ...JSON.parse(readFileSync(path.join(import.meta.dirname, 'test-settings.json'), 'utf8')), ...patch });
   await driver.executeScript(`fetch(arguments[0]).catch(() => {})`, `${base}/__settings?json=${encodeURIComponent(json)}`);
   await driver.sleep(300);
+}
+
+/** Test build only: the font cache for the test site, or clear it (returns what was there). */
+export async function fontCache(driver: WebDriver, server: { received: Collected[] }, clear = false): Promise<{ fonts: number; patched: number }> {
+  const before = server.received.length;
+  const name = clear ? 'clearfontcache' : 'fontcache';
+  await driver.executeScript(`fetch('/__${name}').catch(() => {})`);
+  const hit = await waitFor(async () => server.received.slice(before).find((r) => r.path === '/collect/' + name));
+  return JSON.parse(hit.body);
 }
 
 /** Test build only: the background's font-mode log. */

@@ -11,6 +11,9 @@
   /* A web font that fails to download: its text must stay DOM-replaced. */
   @font-face { font-family: "Broken"; src: url(/fonts/missing.woff2) format("woff2"); }
   .broken { font-family: "Broken", monospace; }
+  /* Declared but never used: the browser never downloads it, so the extension must not either
+     (a page could otherwise detect the extension, or point it at URLs it can't reach itself). */
+  @font-face { font-family: "NeverUsed"; src: url(/fonts/never-used.woff2) format("woff2"); }
 </style>
 <script>
   // What the page can observe about fonts.

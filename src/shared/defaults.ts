@@ -20,7 +20,7 @@ export function newRule(partial: Partial<Rule> = {}): Rule {
 export function defaultSettings(): Settings {
   return {
     enabled: true,
-    renderMode: 'dom',
+    renderMode: 'font',
     rules: [],
     englishSibilantPossessive: "s's",
     fallbackLanguage: 'en',

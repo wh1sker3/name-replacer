@@ -25,7 +25,17 @@ export type Message =
   /** Names that the site itself shows or that the user typed: the guard lets them through for that tab. */
   | { type: 'allow'; terms: string[] }
   | { type: 'status'; tabId: number }
+  /** Popup: how many fonts are cached for a site / forget them. */
+  | { type: 'fontCache'; site: string }
+  | { type: 'clearFontCache'; site: string }
   | FontsRequest;
+
+export interface FontCacheInfo {
+  /** Original font files from this site's pages. */
+  fonts: number;
+  /** Patched copies made for this site's pages. */
+  patched: number;
+}
 
 /** Popup → content script of the tab's top frame. */
 export interface PageStatusRequest {
@@ -44,6 +54,33 @@ export interface PageStatus {
   fontNames: number;
   /** Web fonts the page uses, and what font mode made of them. */
   fonts: { family: string; state: 'active' | 'failed'; missing: number }[];
+  timings: PageTimings;
+}
+
+/** Where the time went on this page (content script side, plus font mode's background work). */
+export interface PageTimings {
+  /** First pass over the page (null: hasn't run). */
+  firstPassMs: number | null;
+  /** Keeping up with page changes. */
+  updates: number;
+  updatesMs: number;
+  /** Page reads through our patches since replacing started, and the extra work they caused. */
+  reads: number;
+  readsMs: number;
+  /** Font mode: from asking for patched fonts to having them active (null: not yet / not in use). */
+  fontReadyMs: number | null;
+  fonts: FontTiming[];
+}
+
+export interface FontTiming {
+  family: string;
+  url: string;
+  /** Where the original font came from. */
+  source: 'memory' | 'disk' | 'network' | 'not loaded by page';
+  /** Patching: done now, or reused from the cache. */
+  patch: 'new' | 'cache' | 'failed';
+  /** Background time for this face (getting + patching). */
+  ms: number;
 }
 
 export interface GuardEvent {
@@ -75,6 +112,11 @@ export interface FontsRequest {
   faces: FaceSpec[];
   /** Stylesheets the content script couldn't read (cross-origin); the background parses them. */
   sheets: string[];
+  /**
+   * URLs the page itself downloaded (resource timing). The background only downloads what is
+   * on this list, so a page can't make it fetch anything the page didn't load itself.
+   */
+  loaded: string[];
 }
 
 export interface FamilyStatus {
@@ -93,4 +135,5 @@ export interface PatchedFace {
 export interface FontsResponse {
   families: Record<string, FamilyStatus>;
   faces: PatchedFace[];
+  timings: FontTiming[];
 }

@@ -15,7 +15,7 @@
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--fg); }
 main { max-width: 820px; margin: 0 auto; padding: 24px; }
-main.popup { width: 340px; padding: 14px; }
+main.popup { width: 340px; max-width: 100%; padding: 14px; }
 header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
 h1 { font-size: 20px; margin: 0; }
 .popup h1 { font-size: 16px; }
@@ -30,6 +30,8 @@ textarea { width: 100%; resize: vertical; }
 button { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 7px 12px; cursor: pointer; }
 button.ghost { background: transparent; color: var(--accent); padding: 6px 8px; }
 button.danger { color: var(--danger); }
+button:disabled { opacity: .45; cursor: default; }
+.cache-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
 .switch, .check { display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .rule { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin-bottom: 8px; }
 .rule.disabled .name { opacity: .5; }
@@ -37,7 +39,9 @@ button.danger { color: var(--danger); }
 .rule-main .name { flex: 1; min-width: 0; }
 .arrow { color: var(--sub); }
 .rule-opts { display: flex; flex-wrap: wrap; gap: 10px 18px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
-.rule-opts > label:not(.check) { display: flex; flex-direction: column; gap: 4px; }
+.rule-opts > label:not(.check) { display: flex; flex-direction: column; gap: 4px; min-width: 0; max-width: 100%; }
+.rule-opts select { max-width: 100%; text-overflow: ellipsis; }
+.rule-actions { display: flex; gap: 8px; }
 .extra, .forms { flex-basis: 100%; }
 .extra-row { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
 .extra-row input { flex: 1; }
@@ -47,8 +51,10 @@ button.danger { color: var(--danger); }
 .forms th { text-align: left; color: var(--sub); font-weight: 600; padding: 4px 6px; }
 .forms td { padding: 2px 6px; border-top: 1px solid var(--line); }
 .forms td.tag { color: var(--sub); font-size: 12px; }
-.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 18px; }
-.grid label { display: flex; flex-direction: column; gap: 4px; }
+/* minmax(0, 1fr) + width: 100%: long option texts must not widen the columns */
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 18px; }
+.grid label { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.grid select { width: 100%; min-width: 0; text-overflow: ellipsis; }
 .tester { display: grid; gap: 8px; }
 .tester select { justify-self: start; }
 .out { background: var(--card); border: 1px dashed var(--line); border-radius: 6px; padding: 8px; white-space: pre-wrap; min-height: 2.5em; }
@@ -67,7 +73,7 @@ select.inherited { color: var(--sub) !important; }
 table.sites { width: 100%; border-collapse: collapse; font-size: 13px; }
 table.sites th { text-align: left; color: var(--sub); font-weight: 600; padding: 4px 6px; font-size: 12px; }
 table.sites td { padding: 6px; border-top: 1px solid var(--line); vertical-align: middle; }
-table.sites td.host { font-weight: 600; word-break: break-all; }
+table.sites td.host { font-weight: 600; overflow-wrap: anywhere; }
 .add-site { display: flex; gap: 8px; margin-top: 10px; }
 .add-site input { flex: 1; }
 .host { font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--fg); }
@@ -77,4 +83,43 @@ table.sites td.host { font-weight: 600; word-break: break-all; }
 .pill { font-size: 11px; font-weight: 600; border-radius: 10px; padding: 1px 8px; background: var(--line); color: var(--sub); min-width: 34px; text-align: center; }
 .pill.on { background: var(--accent); color: #fff; }
 ul.fonts { list-style: none; margin: 0 0 0 4px; padding: 0; font-size: 12px; }
-ul.fonts li { padding: 1px 0; }
+ul.fonts li, .timing-row { display: flex; justify-content: space-between; gap: 10px; padding: 1px 0; }
+ul.fonts li > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+ul.fonts li.failed { color: var(--sub); }
+ul.fonts li > span:last-child, .timing-row > span:last-child { font-variant-numeric: tabular-nums; white-space: nowrap; }
+details.fonts summary { cursor: pointer; font-size: 12px; color: var(--accent); }
+details.fonts ul.fonts { margin-top: 4px; }
+.timings { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); font-size: 12px; }
+/* The popup is as wide as its content; a vertical scrollbar appearing later must not eat
+   into that width (that made it scroll sideways). Reserve the scrollbar's space up front. */
+html:has(body.popup) { scrollbar-gutter: stable; }
+body.popup { overflow-x: hidden; }
+
+/* ---- phones and narrow windows ---- */
+@media (max-width: 600px) {
+  main { padding: 16px 14px; }
+  .grid { grid-template-columns: minmax(0, 1fr); }
+
+  /* rule: [✓] From / [→] To / actions on their own row */
+  .rule-main { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 10px; }
+  .rule-main .arrow { justify-self: center; }
+  .rule-actions { grid-column: 1 / -1; justify-self: end; }
+  .rule-opts > label:not(.check) { flex-basis: 100%; }
+
+  /* site table → one card per site, each select with its label */
+  table.sites, table.sites tbody { display: block; }
+  table.sites thead { display: none; }
+  table.sites tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; padding: 10px 0; border-top: 1px solid var(--line); }
+  table.sites td { padding: 0; border: 0; min-width: 0; }
+  table.sites td.host { grid-row: 1; grid-column: 1 / -1; align-self: center; padding-right: 44px; font-size: 14px; }
+  table.sites td.remove { grid-row: 1; grid-column: 2; justify-self: end; }
+  table.sites td[data-label]::before { content: attr(data-label); display: block; font-size: 12px; color: var(--sub); margin-bottom: 3px; }
+}
+
+/* ---- touch screens: bigger targets ---- */
+@media (pointer: coarse) {
+  button, select, input:not([type=checkbox]) { min-height: 40px; }
+  button.ghost { min-width: 40px; }
+  input[type=checkbox] { width: 20px; height: 20px; }
+  .switch, .check { min-height: 32px; }
+}

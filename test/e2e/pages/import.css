@@ -1,0 +1,3 @@
+/* Imported from another origin, so the content script can't read these rules: the
+   background fetches and parses this sheet. Relative URLs resolve against this sheet. */
+@font-face { font-family: "ImportFont"; src: url(/fonts/Lato-Regular.woff2?import) format("woff2"); }

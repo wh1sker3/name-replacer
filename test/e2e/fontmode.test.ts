@@ -7,7 +7,7 @@ import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import type { WebDriver } from 'selenium-webdriver';
-import { pageStatus, realTexts, setSettings, startFirefox, startServer, waitFor } from './harness.ts';
+import { fontCache, pageStatus, realTexts, setSettings, startFirefox, startServer, waitFor } from './harness.ts';
 
 let driver: WebDriver;
 let server: Awaited<ReturnType<typeof startServer>>;
@@ -39,6 +39,10 @@ const same = (a: number, b: number) => Math.abs(a - b) < 0.05;
  */
 async function loadFontPage(query = '') {
   await driver.get(server.base + '/font.html' + query);
+  return fontModeActive();
+}
+
+async function fontModeActive() {
   return waitFor(async () => {
     const real = await realTexts(driver, server, ['fa']);
     if (real.fa !== 'Hello Alice') return null;
@@ -84,9 +88,26 @@ describe('font mode', () => {
       s.fonts.map((f: any) => [f.family, f.state]).sort(),
       [
         ['broken', 'failed'],
+        ['neverused', 'failed'],
         ['testfont', 'active'],
       ],
     );
+  });
+
+  test('the popup status has timings', async () => {
+    const { timings: t } = await pageStatus(driver, server);
+    assert.equal(typeof t.firstPassMs, 'number');
+    assert.ok(t.updates >= 0 && t.reads >= 0 && t.updatesMs >= 0 && t.readsMs >= 0);
+    assert.equal(typeof t.fontReadyMs, 'number', 'fonts became ready');
+    const byFamily = Object.fromEntries(t.fonts.map((f: any) => [f.family, f]));
+    assert.ok(['memory', 'disk', 'network'].includes(byFamily.testfont.source), byFamily.testfont.source);
+    assert.ok(['new', 'cache'].includes(byFamily.testfont.patch));
+    assert.equal(byFamily.neverused.source, 'not loaded by page');
+  });
+
+  test('fonts the page never loaded are never downloaded by the extension', () => {
+    assert.ok(server.requested.includes('/fonts/Lato-Regular.woff2'), 'the used font was loaded');
+    assert.ok(!server.requested.includes('/fonts/never-used.woff2'), 'the unused one never was');
   });
 
   test('the page cannot see our fonts', async () => {
@@ -103,15 +124,15 @@ describe('font mode', () => {
       events: window.fontEvents,
       toString: Function.prototype.toString.call(Object.getOwnPropertyDescriptor(FontFaceSet.prototype, 'size').get),
     }`);
-    assert.deepEqual(seen.families, ['TestFont', 'Broken']);
-    assert.equal(seen.size, 2);
-    assert.deepEqual(seen.forEach, ['TestFont', 'Broken']);
-    assert.equal(seen.entries, 2);
+    assert.deepEqual(seen.families, ['TestFont', 'Broken', 'NeverUsed']);
+    assert.equal(seen.size, 3);
+    assert.deepEqual(seen.forEach, ['TestFont', 'Broken', 'NeverUsed']);
+    assert.equal(seen.entries, 3);
     assert.equal(seen.iteratorIsValues, true);
     assert.equal(seen.iteratorKind, '[object FontFaceSetIterator]');
     assert.equal(seen.iteratorIterable, 'undefined');
     assert.equal(seen.sheets, 1);
-    assert.equal((await realTexts(driver, server, ['#fonts']))['#fonts'], '3', 'really there: 2 page faces + ours');
+    assert.equal((await realTexts(driver, server, ['#fonts']))['#fonts'], '4', 'really there: 3 page faces + ours');
     assert.ok(seen.events.every((e: string) => /^loading(done|error)?:(TestFont|Broken)$/.test(e)), JSON.stringify(seen.events));
     assert.match(seen.toString, /\[native code\]/);
   });
@@ -128,7 +149,7 @@ describe('font mode', () => {
     const after = await widths();
     assert.ok(same(after.fa, after.fref));
     assert.equal((await realTexts(driver, server, ['fa'])).fa, 'Hello Alice');
-    assert.equal(await driver.executeScript('return document.fonts.size'), 2, 'CSS-connected faces survive clear(), as natively');
+    assert.equal(await driver.executeScript('return document.fonts.size'), 3, 'CSS-connected faces survive clear(), as natively');
   });
 
   test('works on a site whose CSP only allows its own fonts', async () => {
@@ -142,6 +163,55 @@ describe('font mode', () => {
     assert.ok(same(again.fa, again.fref));
   });
 
+  test('fonts that only download later (after the page loaded) get patched too', async () => {
+    await driver.get(server.base + '/font-late.html');
+    const w = await fontModeActive();
+    assert.ok(same(w.fa, w.fref), `${w.fa} vs ${w.fref}`);
+    await loadFontPage(); // back to the main page for the tests below
+  });
+
+  test('fonts from another origin, and from a stylesheet @imported from there', async () => {
+    await driver.get(server.base + '/font-sources.html');
+    const w = await waitFor(async () => {
+      const real = await realTexts(driver, server, ['cross', 'import']);
+      if (real.cross !== 'Hello Alice' || real.import !== 'Hello Alice') return null; // font mode took over
+      const w = await widths();
+      return same(w.cross, w.crossref) && same(w.import, w.importref) ? w : null;
+    }, 10000);
+    assert.ok(same(w.cross, w.crossref), 'cross-origin font');
+    assert.ok(same(w.import, w.importref), 'font declared in a cross-origin @import');
+    await loadFontPage();
+  });
+
+  test('turning font mode on for a page that is already open (no reload)', async () => {
+    await setSettings(driver, server.base, { renderMode: 'dom', sites: {} });
+    await waitFor(async () => (await realTexts(driver, server, ['fa'])).fa === 'Hello Zelda');
+    await setSettings(driver, server.base, { renderMode: 'dom', sites: { '127.0.0.1': { renderMode: 'font' } } });
+    const w = await fontModeActive();
+    assert.ok(same(w.fa, w.fref));
+  });
+
+  test("clearing the site's font cache forgets its fonts, and font mode still works after", async () => {
+    const before = await fontCache(driver, server);
+    assert.ok(before.fonts >= 1 && before.patched >= 1, JSON.stringify(before));
+    assert.deepEqual(await fontCache(driver, server, true), before, 'clear reports what it removed');
+    // Clearing hard-reloads the page (Firefox's memory cache would otherwise keep the font from us).
+    await driver.sleep(300);
+    const again = await fontModeActive();
+    assert.ok(same(again.fa, again.fref), 'patched again after the reload');
+    assert.ok((await fontCache(driver, server)).patched >= 1, 'and cached again');
+  });
+
+  test('the font cache left by 0.1.0 (IndexedDB version 1) is upgraded without trouble', async () => {
+    const before = server.received.length;
+    await driver.executeScript(`fetch('/__idbv1').catch(() => {})`);
+    await waitFor(async () => server.received.slice(before).some((r) => r.path === '/collect/idbv1'));
+    // Old entries don't know their sites, so the upgrade drops them.
+    assert.deepEqual(await fontCache(driver, server), { fonts: 0, patched: 0 });
+    const w = await loadFontPage();
+    assert.ok(same(w.fa, w.fref), 'font mode works on the upgraded cache');
+  });
+
   test('switching back to DOM mode removes the fonts', async () => {
     await setSettings(driver, server.base, { renderMode: 'dom', sites: {} });
     const real = await waitFor(async () => {
@@ -149,6 +219,6 @@ describe('font mode', () => {
       return r.fa === 'Hello Zelda' ? r : null;
     });
     assert.equal(real.fa, 'Hello Zelda');
-    assert.equal((await realTexts(driver, server, ['#fonts']))['#fonts'], '2', 'our face is really gone');
+    assert.equal((await realTexts(driver, server, ['#fonts']))['#fonts'], '3', 'our face is really gone');
   });
 });

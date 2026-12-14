@@ -61,7 +61,9 @@ export function SiteControls({ settings, siteKey, update, cells }: { settings: S
       </select>
     );
     return cells ? (
-      <td key={k}>{select}</td>
+      <td key={k} data-label={TITLES[k]}>
+        {select}
+      </td>
     ) : (
       <label key={k}>
         {TITLES[k]}

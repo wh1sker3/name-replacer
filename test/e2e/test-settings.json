@@ -1,10 +1,23 @@
 {
   "enabled": true,
+  "renderMode": "dom",
   "guard": "block",
   "copyMode": "original",
   "rules": [
-    { "id": "r1", "from": "Alice", "to": "Zelda" },
-    { "id": "r2", "from": "Alice Smith", "to": "Zelda Quark" },
-    { "id": "r3", "from": "Anna", "to": "Moritz" }
+    {
+      "id": "r1",
+      "from": "Alice",
+      "to": "Zelda"
+    },
+    {
+      "id": "r2",
+      "from": "Alice Smith",
+      "to": "Zelda Quark"
+    },
+    {
+      "id": "r3",
+      "from": "Anna",
+      "to": "Moritz"
+    }
   ]
 }

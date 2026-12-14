@@ -9,6 +9,7 @@
  */
 import { P, debug, exp, fromPageArray, pageArray, waive, xray } from './env.ts';
 import { currentOurFaces, isOurFace } from './fontmode.ts';
+import { countRead, readWork } from './metrics.ts';
 import { afterDisconnect, afterObserve, constructObserver, takeRecords } from './observers.ts';
 import {
   entryOf,
@@ -105,6 +106,8 @@ function installOn(proto: any, iface: string, name: PropertyKey, kind: Kind, imp
         throw new NativeThrow(e);
       }
     };
+    // Page reads since replacing started (toString isn't a text read).
+    if (iface !== 'Function' && hasAny()) countRead();
     try {
       if (delegate) {
         const other = typeof name === 'string' ? foreignFunction(thisArg, iface, name, kind) : null;
@@ -197,7 +200,7 @@ export function installPatches(hooks: PatchHooks) {
     if (isTextish(s)) return originalOf(s) ?? native();
     const v = native();
     if (!mayContain(v)) return v;
-    return textContentOf(s);
+    return readWork(() => textContentOf(s));
   });
   install('Text', 'wholeText', 'get', (native, self) =>
     readVia(native, () => {
@@ -228,7 +231,13 @@ export function installPatches(hooks: PatchHooks) {
     install(iface, name, kind, (native, self) =>
       readVia(native, () => {
         const s = X(self);
-        // outerHTML/outerText include the element itself; title reads <title> in the document.
+        // document.title only reads <title> elements (HTML or SVG): show originals just there,
+        // not in the whole document (that walk made every title read cost a full DOM pass).
+        if (s.nodeType === 9) {
+          const titles = (s as Document).getElementsByTagName('title');
+          return titles.length ? [...titles] : [s];
+        }
+        // outerHTML/outerText include the element itself.
         return [s];
       }),
     );

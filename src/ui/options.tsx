@@ -24,12 +24,14 @@ function RuleCard({ rule, settings, update }: { rule: Rule; settings: Settings; 
   return (
     <div class={'rule' + (rule.enabled ? '' : ' disabled')}>
       <div class="rule-main">
-        <input type="checkbox" title="Enabled" checked={rule.enabled} onChange={(e) => set({ enabled: e.currentTarget.checked })} />
+        <input class="toggle" type="checkbox" title="Enabled" checked={rule.enabled} onChange={(e) => set({ enabled: e.currentTarget.checked })} />
         <input class="name" placeholder="Name on websites" value={rule.from} onInput={(e) => set({ from: e.currentTarget.value })} />
         <span class="arrow">→</span>
         <input class="name" placeholder="Show instead" value={rule.to} onInput={(e) => set({ to: e.currentTarget.value })} />
-        <button class="ghost" onClick={() => setOpen(!open)}>{open ? 'Less' : 'Options'}</button>
-        <button class="ghost danger" title="Delete rule" onClick={remove}>✕</button>
+        <span class="rule-actions">
+          <button class="ghost" onClick={() => setOpen(!open)}>{open ? 'Less' : 'Options'}</button>
+          <button class="ghost danger" title="Delete rule" onClick={remove}>✕</button>
+        </span>
       </div>
       {open && (
         <div class="rule-opts">
@@ -162,7 +164,7 @@ function SiteList({ settings, update }: { settings: Settings; update: Update }) 
               <tr key={key}>
                 <td class="host">{key}</td>
                 <SiteControls settings={settings} siteKey={key} update={update} cells />
-                <td>
+                <td class="remove">
                   <button
                     class="ghost danger"
                     title="Remove site settings"
@@ -228,8 +230,8 @@ function Options() {
           <label>
             Method
             <select value={settings.renderMode} onChange={(e) => set({ renderMode: e.currentTarget.value as Settings['renderMode'] })}>
-              <option value="dom">Text (works everywhere)</option>
-              <option value="font">Font, with text fallback (experimental)</option>
+              <option value="font">Font, with text fallback (recommended)</option>
+              <option value="dom">Text only</option>
             </select>
           </label>
           <label>

@@ -9,6 +9,7 @@ import { setContainsRegex } from './patches.ts';
 import { applyMatches, collectTexts, entryOf, restore } from './registry.ts';
 import { fontPairs } from '../font/rules.ts';
 import { fontStatusFor } from './fontmode.ts';
+import * as metrics from './metrics.ts';
 
 /** Elements whose text is not plain rendered text, or ends up in form submissions. */
 const SKIP = new Set([
@@ -122,7 +123,7 @@ export function start(settings: Settings) {
   }
   observeRoot(document);
   reportNatural([location.href]);
-  processRoot(document);
+  metrics.firstPass(() => processRoot(document));
 }
 
 export function stop() {
@@ -278,6 +279,10 @@ function process(texts: Iterable<Text>, force: boolean) {
 
 function handleRecords(records: MutationRecord[]) {
   if (!matcher) return;
+  metrics.update(() => processRecords(records));
+}
+
+function processRecords(records: MutationRecord[]) {
   const texts = new Set<Text>();
   const forced = new Set<Text>();
   const toRestore: Element[] = [];

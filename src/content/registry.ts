@@ -6,6 +6,7 @@
  */
 import type { Match } from '../shared/matcher.ts';
 import { ourWrite } from './observers.ts';
+import { readWork } from './metrics.ts';
 
 export interface Segment {
   oStart: number;
@@ -217,21 +218,25 @@ export function registeredUnder(roots: Node[]): Text[] {
  */
 export function withOriginals<T>(roots: Node[], fn: () => T): T {
   if (!everReplaced) return fn();
-  const nodes = registeredUnder(roots);
+  const nodes = readWork(() => registeredUnder(roots));
   if (!nodes.length) return fn();
 
   const sel = saveSelection(nodes);
   const reverted: Text[] = [];
-  ourWrite(() => {
-    for (const n of nodes) if (revertTemporarily(n)) reverted.push(n);
-  });
+  readWork(() =>
+    ourWrite(() => {
+      for (const n of nodes) if (revertTemporarily(n)) reverted.push(n);
+    }),
+  );
   try {
     return fn();
   } finally {
-    ourWrite(() => {
-      for (const n of reverted) reapply(n);
+    readWork(() => {
+      ourWrite(() => {
+        for (const n of reverted) reapply(n);
+      });
+      restoreSelection(sel);
     });
-    restoreSelection(sel);
   }
 }
 
