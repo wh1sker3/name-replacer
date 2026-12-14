@@ -2,6 +2,12 @@ name: Release
 
 # Push a tag like v0.2.0 (matching "version" in src/static/manifest.json) to release.
 # Only people with write access can push tags; this never runs for pull requests.
+#
+# Three jobs, so a compromised npm package can't reach what matters:
+#   build   – installs everything, tests, builds. No secrets, read-only token.
+#   sign    – the only job with the AMO keys. Runs no tests and no install scripts;
+#             only web-ext (from the lockfile) runs.
+#   publish – the only job that can write to the repo. Runs no npm code at all.
 on:
   push:
     tags: ['v*']
@@ -13,38 +19,71 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-    # AMO_JWT_ISSUER / AMO_JWT_SECRET live in this environment, limited to v* tags.
-    environment: release
+    timeout-minutes: 45
     permissions:
-      contents: write # create the release, update updates.json
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      addon_id: ${{ steps.version.outputs.addon_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
 
       - name: Check tag matches manifest version
+        id: version
         run: |
           version=$(jq -r .version src/static/manifest.json)
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "::error::Tag $GITHUB_REF_NAME does not match manifest version $version"
             exit 1
           fi
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-          echo "ADDON_ID=$(jq -r .browser_specific_settings.gecko.id src/static/manifest.json)" >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "addon_id=$(jq -r .browser_specific_settings.gecko.id src/static/manifest.json)" >> "$GITHUB_OUTPUT"
 
       - run: npm ci
       - run: npm test
       - run: npm run build
+      - run: npx web-ext lint --source-dir dist --self-hosted
+      - name: Source archive for Mozilla's reviewers
+        run: git archive --format=zip -o source.zip HEAD
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned
+          path: |
+            dist/
+            source.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  sign:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # AMO_JWT_ISSUER / AMO_JWT_SECRET live in this environment, limited to v* tags.
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      # Exact versions from the lockfile; no install scripts run.
+      - run: npm ci --ignore-scripts
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned
+          path: unsigned
 
       - name: Sign with Mozilla (unlisted)
         env:
@@ -52,21 +91,43 @@ jobs:
           WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
           WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         run: |
-          git archive --format=zip -o "$RUNNER_TEMP/source.zip" HEAD
-          npx web-ext sign \
-            --source-dir dist \
-            --artifacts-dir "$RUNNER_TEMP/signed" \
+          npx --no-install web-ext sign \
+            --source-dir unsigned/dist \
+            --artifacts-dir signed \
             --channel unlisted \
-            --upload-source-code "$RUNNER_TEMP/source.zip" \
+            --upload-source-code unsigned/source.zip \
             --approval-timeout 1800000
           shopt -s nullglob
-          files=("$RUNNER_TEMP"/signed/*.xpi)
+          files=(signed/*.xpi)
           if [ ${#files[@]} -ne 1 ]; then echo "::error::Expected one signed .xpi"; exit 1; fi
-          mv "${files[0]}" "$RUNNER_TEMP/name-replacer-$VERSION.xpi"
+          mv "${files[0]}" "signed/name-replacer-${{ needs.build.outputs.version }}.xpi"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed
+          path: signed/name-replacer-${{ needs.build.outputs.version }}.xpi
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [build, sign]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the release, update updates.json
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.build.outputs.version }}
+      ADDON_ID: ${{ needs.build.outputs.addon_id }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed
 
       - name: Create GitHub release
         run: |
-          gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/name-replacer-$VERSION.xpi" \
+          gh release create "$GITHUB_REF_NAME" "name-replacer-$VERSION.xpi" \
             --verify-tag --title "Name Replacer $VERSION" --generate-notes
 
       # Last, so installed copies only see the new version once its file is downloadable.
@@ -74,13 +135,13 @@ jobs:
         run: |
           api="repos/$GH_REPO/contents/updates.json"
           sha=$(gh api "$api?ref=main" --jq .sha)
-          gh api "$api?ref=main" -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/updates.json"
+          gh api "$api?ref=main" -H "Accept: application/vnd.github.raw" > updates.json
           link="https://github.com/$GH_REPO/releases/download/$GITHUB_REF_NAME/name-replacer-$VERSION.xpi"
-          hash="sha256:$(sha256sum "$RUNNER_TEMP/name-replacer-$VERSION.xpi" | cut -d' ' -f1)"
+          hash="sha256:$(sha256sum "name-replacer-$VERSION.xpi" | cut -d' ' -f1)"
           jq --arg id "$ADDON_ID" --arg v "$VERSION" --arg l "$link" --arg h "$hash" \
             '.addons[$id].updates |= ([.[] | select(.version != $v)] + [{version: $v, update_link: $l, update_hash: $h}])' \
-            "$RUNNER_TEMP/updates.json" > "$RUNNER_TEMP/updates.new.json"
+            updates.json > updates.new.json
           gh api -X PUT "$api" \
             -f message="Add $VERSION to updates.json" \
-            -f content="$(base64 -w0 "$RUNNER_TEMP/updates.new.json")" \
+            -f content="$(base64 -w0 updates.new.json)" \
             -f sha="$sha" -f branch=main
