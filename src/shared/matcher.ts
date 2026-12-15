@@ -13,14 +13,33 @@ interface Entry {
   caseMode: CaseMode;
 }
 
+interface Alternative {
+  /** Sticky: matches this form exactly at lastIndex. */
+  re: RegExp;
+  /** Must not follow / be followed by a word character. */
+  before: boolean;
+  after: boolean;
+  entry: Entry;
+}
+
 interface Compiled {
-  re: RegExp | null;
-  entries: Entry[];
+  /** Any form, without boundary checks: finds candidate positions. */
+  scan: RegExp | null;
+  /** Longest forms first. */
+  alternatives: Alternative[];
 }
 
 const WORD_CHAR = '[\\p{L}\\p{M}\\p{N}_]';
-const NOT_AFTER_WORD = `(?<!${WORD_CHAR})`;
-const NOT_BEFORE_WORD = `(?!${WORD_CHAR})`;
+/*
+ * Word boundaries are checked in code, not with lookarounds in the big pattern: every
+ * \p{…} class makes compiling a regex expensive, Firefox recompiles regexes after garbage
+ * collection, and a pattern with two classes per name form took hundreds of ms per compile.
+ * These two are compiled once and stay small. Two code units cover a surrogate pair.
+ */
+const WORD_ENDS = new RegExp(`${WORD_CHAR}$`, 'u');
+const WORD_STARTS = new RegExp(`^${WORD_CHAR}`, 'u');
+const wordBefore = (text: string, i: number) => i > 0 && WORD_ENDS.test(text.slice(Math.max(0, i - 2), i));
+const wordAfter = (text: string, i: number) => i < text.length && WORD_STARTS.test(text.slice(i, i + 2));
 
 // Only syntax characters: in unicode-mode regexes, escaping anything else (like "-") is an error.
 function escapeRegex(s: string): string {
@@ -123,8 +142,7 @@ export class Matcher {
   }
 
   private compile(lang: LangKey): Compiled {
-    const entries: Entry[] = [];
-    const alternatives: { pattern: string; len: number; idx: number }[] = [];
+    const alternatives: { pattern: string; len: number; before: boolean; after: boolean; entry: Entry }[] = [];
     const seen = new Set<string>();
 
     for (const rule of this.rules) {
@@ -134,22 +152,23 @@ export class Matcher {
         if (seen.has(key)) continue; // earlier rule wins for identical forms
         seen.add(key);
         const isBase = pair.from === rule.from.trim();
-        const before = rule.wholeWord ? NOT_AFTER_WORD : '';
-        const after = rule.wholeWord && !(isBase && rule.compoundPrefix) ? NOT_BEFORE_WORD : '';
-        const idx = entries.length;
-        entries.push({ pair, caseMode: rule.caseMode });
-        alternatives.push({ pattern: `${before}(${corePattern(pair.from, rule.caseMode)})${after}`, len: pair.from.length, idx });
+        alternatives.push({
+          pattern: `(?:${corePattern(pair.from, rule.caseMode)})`,
+          len: pair.from.length,
+          before: rule.wholeWord,
+          after: rule.wholeWord && !(isBase && rule.compoundPrefix),
+          entry: { pair, caseMode: rule.caseMode },
+        });
       }
     }
-    if (!alternatives.length) return { re: null, entries };
+    if (!alternatives.length) return { scan: null, alternatives: [] };
 
     // Longest forms first so "Alice's" wins over "Alice" and "Alice Smith" over "Alice".
-    // Every alternative has exactly one capturing group, in order of `entries`, so we
-    // reorder the alternatives but remember which entry each group belongs to.
     alternatives.sort((a, b) => b.len - a.len);
-    const ordered = alternatives.map((a) => entries[a.idx]);
-    const re = new RegExp(alternatives.map((a) => a.pattern).join('|'), 'gu');
-    return { re, entries: ordered };
+    return {
+      scan: new RegExp(alternatives.map((a) => a.pattern).join('|'), 'gu'),
+      alternatives: alternatives.map((a) => ({ re: new RegExp(a.pattern, 'uy'), before: a.before, after: a.after, entry: a.entry })),
+    };
   }
 
   private compiled(lang: LangKey): Compiled {
@@ -162,17 +181,31 @@ export class Matcher {
   }
 
   find(text: string, lang: LangKey = 'any'): Match[] {
-    const { re, entries } = this.compiled(lang);
-    if (!re) return [];
+    const { scan, alternatives } = this.compiled(lang);
+    if (!scan) return [];
     const out: Match[] = [];
-    re.lastIndex = 0;
-    for (let m = re.exec(text); m; m = re.exec(text)) {
-      let gi = 1;
-      while (gi < m.length && m[gi] === undefined) gi++;
-      const entry = entries[gi - 1];
-      if (!entry) continue;
-      const replacement = adaptCase(m[0], entry.pair, entry.caseMode);
-      if (replacement !== m[0]) out.push({ start: m.index, end: m.index + m[0].length, replacement });
+    scan.lastIndex = 0;
+    // Same result as one regex with lookarounds: the leftmost position where some form
+    // matches with its boundaries, and there the first (longest) such form.
+    for (let m = scan.exec(text); m; m = scan.exec(text)) {
+      const start = m.index;
+      let found: { a: Alternative; text: string } | null = null;
+      for (const a of alternatives) {
+        if (a.before && wordBefore(text, start)) continue;
+        a.re.lastIndex = start;
+        const r = a.re.exec(text);
+        if (!r || (a.after && wordAfter(text, start + r[0].length))) continue;
+        found = { a, text: r[0] };
+        break;
+      }
+      if (!found) {
+        scan.lastIndex = start + ((text.codePointAt(start) ?? 0) > 0xffff ? 2 : 1);
+        continue;
+      }
+      const end = start + found.text.length;
+      const replacement = adaptCase(found.text, found.a.entry.pair, found.a.entry.caseMode);
+      if (replacement !== found.text) out.push({ start, end, replacement });
+      scan.lastIndex = end;
     }
     return out;
   }
