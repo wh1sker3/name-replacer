@@ -1,7 +1,7 @@
 {
   "name": "name-replacer",
   "license": "MIT",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "",
   "scripts": {
     "test": "npm run typecheck && npm run test:unit && npm run test:e2e",

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.1
+
+### Fixed
+- **Google Search froze for about 10 seconds** shortly after you started scrolling or clicking,
+  even with no names set up. Google's bot check keeps using browser functions from an iframe it
+  has already removed. Our versions of those functions stopped working at that moment, and the
+  page spent the time handling thousands of errors. Any site with a similar check was affected.
+- With names set up, a page could stall for hundreds of milliseconds at a time: Firefox rebuilt
+  the search pattern for the names after each garbage collection. The pattern is now cheap to
+  build.
+- On large pages, each read of page HTML by the page's own scripts (`innerHTML`, `cloneNode`, …)
+  took about 10 ms once a name was replaced. The cost no longer grows with the size of the page.
+
+### Security
+- The extension is harder to detect: its stand-ins for browser functions now also look native
+  when a page inspects them from another frame, and the errors they raise are the browser's own.
+
 ## 0.2.0
 
 ### New
