@@ -22,8 +22,27 @@ export const waive = (o: any): any => (isObj(o) ? XPCNativeWrapper.unwrap(o) : o
 /** Native ("Xray") view of a DOM object. Canonical identity for our WeakMaps. */
 export const xray = <T>(o: T): T => (isObj(o) ? XPCNativeWrapper(o) : o);
 
+/**
+ * An error of our own realm reaches the page as an opaque DOMException, which no native ever
+ * throws. That matters most where the page can't avoid it: it recurses until the stack runs out
+ * (a classic check for patched natives), and the overflow happens inside our code. Rebuild such
+ * errors in the page's realm; page errors (thrown by natives or page callbacks) pass unchanged.
+ */
+function forPage(e: unknown): unknown {
+  if (!(e instanceof Error)) return e;
+  const C = P[e.name];
+  return typeof C === 'function' ? new C(e.message) : new P.Error(e.message);
+}
+
 /** Makes a content-script function callable by the page. */
-export const exp = <T extends Function>(fn: T): T => exportFunction(fn, P);
+export const exp = <T extends Function>(fn: T): T =>
+  exportFunction(function (this: unknown, ...args: unknown[]) {
+    try {
+      return Reflect.apply(fn, this, args);
+    } catch (e) {
+      throw forPage(e);
+    }
+  }, P) as unknown as T;
 
 /** Creates an array that belongs to the page. */
 export function pageArray(items: ArrayLike<unknown>): any {

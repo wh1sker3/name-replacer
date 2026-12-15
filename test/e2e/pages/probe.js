@@ -14,6 +14,27 @@
     const p1 = $('p1');
     const t1 = p1.firstChild;
 
+    // "Clean" natives from a temporary iframe, kept and used after the iframe is gone (bot checks
+    // do this). Firefox destroys a removed frame's content script a moment later: called at the
+    // end of the run, these must still work, and still show the page nothing but originals.
+    const kept = (() => {
+      const f = document.createElement('iframe');
+      document.body.appendChild(f);
+      const w = f.contentWindow;
+      const fns = {
+        toString: w.Function.prototype.toString,
+        textContent: Object.getOwnPropertyDescriptor(w.Node.prototype, 'textContent').get,
+        innerHTML: Object.getOwnPropertyDescriptor(w.Element.prototype, 'innerHTML').get,
+        cloneNode: w.Node.prototype.cloneNode,
+        MutationObserver: w.MutationObserver,
+        frameText: w.document.createTextNode('Alice in a frame'),
+      };
+      w.document.body.appendChild(fns.frameText);
+      f.remove();
+      window.mo.takeRecords(); // the frame isn't part of the MutationObserver test
+      return fns;
+    })();
+
     probe('textContent', () => p1.textContent);
     probe('innerText', () => p1.innerText);
     probe('innerHTML', () => $('p2').innerHTML);
@@ -104,9 +125,24 @@
         MutationObserver: MutationObserver,
         fnToString: Function.prototype.toString,
       };
+      // A detection classic: another frame's toString knows nothing of this frame's patches.
+      const frame = document.createElement('iframe');
+      document.body.appendChild(frame);
+      const otherToString = frame.contentWindow.Function.prototype.toString;
       const out = {};
-      for (const [k, f] of Object.entries(fns)) out[k] = [Function.prototype.toString.call(f), f.name, f.length];
+      for (const [k, f] of Object.entries(fns)) out[k] = [Function.prototype.toString.call(f), f.name, f.length, otherToString.call(f)];
+      // ... and the other way round.
+      out.frameCloneNode = [Function.prototype.toString.call(frame.contentWindow.Node.prototype.cloneNode), 'cloneNode', 0, ''];
+      frame.remove();
+      window.mo.takeRecords(); // the frame isn't part of the MutationObserver test
       return out;
+    });
+    probe('moBadCallback', () => {
+      try {
+        new MutationObserver(1);
+      } catch (e) {
+        return [e instanceof TypeError, e.message];
+      }
     });
     probe('moConstructor', () => [new MutationObserver(() => {}).constructor === MutationObserver, MutationObserver.prototype.constructor === MutationObserver]);
 
@@ -123,6 +159,21 @@
     setTimeout(() => {
       probe('dynamic', () => $('dyn').textContent);
       probe('afterPageWriteLater', () => $('p1').textContent);
+      probe('goneFrameToString', () => [
+        kept.toString.call(kept.toString),
+        kept.toString.call(kept.cloneNode),
+        kept.toString.call(Node.prototype.cloneNode),
+        Function.prototype.toString.call(kept.textContent),
+        kept.toString.call(function f() {}),
+      ]);
+      probe('goneFrameReads', () => [
+        kept.textContent.call($('p2')),
+        kept.innerHTML.call($('p2')),
+        kept.cloneNode.call($('p2'), true).textContent,
+        kept.textContent.call(kept.frameText),
+        kept.frameText.data,
+        String(new kept.MutationObserver(() => {})),
+      ]);
       R.mutationRecords = window.records.slice();
       window.__results = R;
       const json = JSON.stringify(R);

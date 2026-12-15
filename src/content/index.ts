@@ -9,7 +9,7 @@ import { loadSettings, onSettingsChanged, type Message, type PageStatus, type Pa
 import type { Settings } from '../shared/types.ts';
 import { installClipboard } from './clipboard.ts';
 import { P, debug } from './env.ts';
-import { installPatches } from './patches.ts';
+import { installPatches, retirePatches } from './patches.ts';
 import * as replacer from './replacer.ts';
 import { fontReport, isOurFace, startFontMode, stopFontMode } from './fontmode.ts';
 import { timings } from './metrics.ts';
@@ -29,7 +29,11 @@ function send(msg: Message) {
   browser.runtime.sendMessage(msg).catch(() => {});
 }
 
+/** This window is gone (see the pagehide listener): nothing may start again. */
+let retired = false;
+
 function apply(all: Settings) {
+  if (retired) return;
   const s = effectiveSettings(all, siteHost());
   settings = s;
   const active = s.enabled;
@@ -69,11 +73,26 @@ if (P) {
   // now, before any page script, so this listener runs first.
   for (const type of ['loading', 'loadingdone', 'loadingerror']) {
     document.fonts.addEventListener(type, (ev) => {
-      const faces = (ev as FontFaceSetLoadEvent).fontfaces;
-      if (faces.length && faces.every(isOurFace)) ev.stopImmediatePropagation();
+      // A plain Event (e.g. one the page dispatches itself) has no fontfaces.
+      const faces = (ev as Partial<FontFaceSetLoadEvent>).fontfaces;
+      if (faces?.length && faces.every(isOurFace)) ev.stopImmediatePropagation();
     });
   }
   installTypedTracking();
+  // When this window goes away for good (frame removed or navigated, tab closing), Firefox
+  // destroys this content script, while the page may go on using what it took from the window.
+  // Leave the window as it was: original text, and proxies that just call their natives.
+  window.addEventListener(
+    'pagehide',
+    (ev) => {
+      if (!ev.isTrusted || ev.target !== document || ev.persisted) return; // persisted: may come back from the back/forward cache
+      retired = true;
+      stopFontMode();
+      replacer.stop();
+      retirePatches();
+    },
+    true,
+  );
   if (window === window.top) {
     browser.runtime.onMessage.addListener((msg: PageStatusRequest) => {
       if (msg?.type !== 'pageStatus') return;

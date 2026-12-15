@@ -54,23 +54,21 @@ type Kind = 'method' | 'get' | 'set';
 const isTextish = (n: any) => n != null && (n.nodeType === 3 || n.nodeType === 4);
 const X = (n: any) => xray(n);
 
-/**
- * Nodes of another same-origin frame are handled by that frame's content script: delegate
- * to the same API of the node's own window, which that frame's instance has patched.
- */
-function foreignFunction(self: any, iface: string, name: string, kind: Kind): Function | null {
+/** The window a node belongs to (null: not a node, or its document has no window any more). */
+function windowOf(self: any): any {
   if (self === null || typeof self !== 'object') return null;
-  let doc: any;
   try {
     const s = X(self);
     if (typeof s.nodeType !== 'number') return null;
-    doc = s.nodeType === 9 ? s : s.ownerDocument;
+    const doc = s.nodeType === 9 ? s : s.ownerDocument;
+    return doc ? doc.defaultView : null;
   } catch {
     return null;
   }
-  if (!doc || doc === document) return null;
-  const win = doc.defaultView;
-  if (!win || waive(win) === P) return null;
+}
+
+/** The API as `win` has it now (patched by that window's content script). */
+function functionOf(win: any, iface: string, name: string, kind: Kind): Function | null {
   try {
     const proto = waive(win)[iface]?.prototype;
     const d = proto && Object.getOwnPropertyDescriptor(proto, name);
@@ -81,22 +79,209 @@ function foreignFunction(self: any, iface: string, name: string, kind: Kind): Fu
   }
 }
 
+/**
+ * Nodes of another same-origin frame are handled by that frame's content script: delegate
+ * to the same API of the node's own window, which that frame's instance has patched.
+ */
+function foreignFunction(self: any, iface: string, name: string, kind: Kind): Function | null {
+  const win = windowOf(self);
+  if (!win || win === window || waive(win) === P) return null;
+  return functionOf(win, iface, name, kind);
+}
+
 function disguise(proxy: object, original: Function) {
-  disguised.set(waive(proxy), contentToString.call(original));
+  const source = contentToString.call(original);
+  disguised.set(waive(proxy), source);
+  Reflect.apply(shared[2], shared[0], [waive(proxy), source]);
+}
+
+/*
+ * Every frame runs its own copy of this script, with its own proxies. A page can take
+ * Function.prototype.toString from one frame and call it on another frame's functions (a
+ * classic way to spot patched natives), so all copies in a tab share their disguises.
+ *
+ * Sandboxes of different frames can't use each other's objects or functions (they arrive
+ * opaque), but every frame's sandbox can use page-realm values. So the shared state is a
+ * page-realm WeakMap (proxy → source) that no page script ever gets a reference to, kept in a
+ * page-realm array together with WeakMap.prototype.get/set as they were before any page script
+ * ran (so a page replacing them sees nothing). A lookup must stay cheap: pages call toString a
+ * lot (Google's scripts do, by the hundred thousand), and a slow toString froze them.
+ *
+ * The list also holds the traps behind Function.prototype.toString / caller / arguments, made by
+ * the outermost frame's copy and used by every frame below it. A content script dies with its
+ * window, and from then on calling anything it exported throws "can't access dead object". But
+ * pages keep functions of windows that are gone: taking toString from a temporary iframe,
+ * removing the iframe and calling that toString from then on is how scripts get "clean" natives
+ * (Google's bot check does; the errors sent it down a path that froze the tab for 10 s). These
+ * traps need no state of their frame, so they live as long as the outermost frame does. All other
+ * traps are handed over to the outermost frame when their window goes away (retirePatches): its
+ * "orphan" trap finds out which API a function is from a second page-realm WeakMap (native
+ * function → "interface, name, kind"), filled in by every frame.
+ * A new frame's copy announces itself with an event on its <iframe> element; the parent's
+ * copy catches it first (registered before any page script), stops it, and hands over the list.
+ */
+const HELLO = 'name-replacer-frame-hello';
+let shared: any = null;
+/** The outermost frame made the list: its traps are the ones everybody uses. */
+let outermost = false;
+
+window.addEventListener(
+  HELLO,
+  (ev) => {
+    ev.stopImmediatePropagation();
+    try {
+      ((ev as CustomEvent).detail as (list: any) => void)(shared);
+    } catch {
+      /* not from one of us */
+    }
+  },
+  true,
+);
+try {
+  const frame = window.frameElement; // null for the top frame and cross-origin frames
+  if (frame) frame.dispatchEvent(new CustomEvent(HELLO, { detail: exp((list: any) => void (shared = waive(list))) }));
+} catch {
+  /* no access to the parent */
+}
+if (!shared) {
+  outermost = true;
+  shared = waive(new P.Array());
+  const WM = P.WeakMap.prototype;
+  [new P.WeakMap(), WM.get, WM.set, exp(toStringTrap), exp(strictAccessorTrap), new P.WeakMap(), exp(orphanTrap)].forEach((value, i) =>
+    Object.defineProperty(shared, i, { value, writable: false, enumerable: true, configurable: false }),
+  );
+}
+
+function disguiseOf(f: object): string | undefined {
+  const own = disguised.get(f);
+  if (own !== undefined) return own;
+  const s = Reflect.apply(shared[1], shared[0], [f]);
+  return typeof s === 'string' ? s : undefined;
+}
+
+/** Function.prototype.toString of any frame: our proxies print the source of the native they stand for. */
+function toStringTrap(target: any, thisArg: any, rawArgs: any) {
+  const d = disguiseOf(waive(thisArg));
+  return d !== undefined ? d : Reflect.apply(target, thisArg, fromPageArray(rawArgs));
+}
+
+/**
+ * f.caller / f.arguments of any frame: on a proxy they'd throw "called on incompatible Proxy",
+ * where a native function throws the strict-mode TypeError. Ask the native accessor about a real
+ * native instead, so the page gets that exact error.
+ */
+function strictAccessorTrap(target: any, thisArg: any, rawArgs: any) {
+  const self = disguiseOf(waive(thisArg)) !== undefined ? P.Array.prototype.push : thisArg;
+  return Reflect.apply(target, self, fromPageArray(rawArgs));
+}
+
+const orphanBusy: Array<[unknown, unknown]> = [];
+
+/**
+ * Stands in for the traps of a frame that is gone. That frame has nothing to hide any more (its
+ * text was restored), but its functions still work on the nodes of frames that are alive, whose
+ * text they must not read raw: pass those calls to the node's own window, like a call from
+ * another frame. Everything else goes straight to the native function.
+ */
+function orphanTrap(target: any, thisArg: any, rawArgs: any) {
+  const args = fromPageArray(rawArgs);
+  const api = Reflect.apply(shared[1], shared[5], [target]);
+  // A window that still shows up for a node of the frame that is gone would lead back here.
+  if (typeof api === 'string' && !orphanBusy.some(([t, self]) => t === target && self === thisArg)) {
+    const [iface, name, kind] = api.split(' ');
+    const win = windowOf(thisArg);
+    const other = win && functionOf(win, iface, name, kind as Kind);
+    if (other) {
+      orphanBusy.push([target, thisArg]);
+      try {
+        return Reflect.apply(other, thisArg, args);
+      } finally {
+        orphanBusy.pop();
+      }
+    }
+  }
+  return Reflect.apply(target, thisArg, args);
+}
+
+/** Handlers (page-realm objects) of this frame's proxies whose traps run in this content script. */
+const ownHandlers: any[] = [];
+/** ... and of those with a trap from the shared list. */
+const sharedHandlers: any[] = [];
+
+/**
+ * Called when the window goes away (the caller restores all replaced text first). This content
+ * script is about to be destroyed, and a trap left behind would throw "can't access dead object"
+ * at any page that still holds the function. So this frame's traps come off its proxies: the
+ * outermost frame's orphan trap takes over, and where there is none (this is the outermost frame,
+ * or the list is from a version without one) the proxies just call their natives.
+ */
+export function retirePatches() {
+  const orphan = !outermost && typeof shared[6] === 'function' ? shared[6] : null;
+  for (const handler of ownHandlers.splice(0)) {
+    try {
+      delete handler.construct;
+      if (orphan && 'apply' in handler) handler.apply = orphan;
+      else delete handler.apply;
+    } catch {
+      /* ignore */
+    }
+  }
+  if (!outermost) return;
+  for (const handler of sharedHandlers.splice(0)) {
+    try {
+      delete handler.apply;
+    } catch {
+      /* ignore */
+    }
+  }
 }
 
 function install(iface: string, name: PropertyKey, kind: Kind, impl: Impl, delegate = true): boolean {
   return installOn(P[iface]?.prototype, iface, name, kind, impl, delegate);
 }
 
-function installOn(proto: any, iface: string, name: PropertyKey, kind: Kind, impl: Impl, delegate = true): boolean {
-  if (!proto) return false;
+/** Like install(), with a trap from the shared list (it outlives this frame). */
+function installShared(iface: string, name: PropertyKey, kind: Kind, trap: Function): boolean {
+  const found = lookup(P[iface]?.prototype, name, kind);
+  if (!found || typeof trap !== 'function') return false;
+  const handler = new P.Object();
+  handler.apply = trap;
+  sharedHandlers.push(handler);
+  replace(found, kind, handler);
+  return true;
+}
+
+interface Found {
+  proto: any;
+  name: PropertyKey;
+  desc: PropertyDescriptor;
+  fn: Function;
+}
+
+function lookup(proto: any, name: PropertyKey, kind: Kind): Found | null {
+  if (!proto) return null;
   const desc = Object.getOwnPropertyDescriptor(proto, name);
-  if (!desc) return false;
+  if (!desc) return null;
   const fn = kind === 'method' ? desc.value : kind === 'get' ? desc.get : desc.set;
-  if (typeof fn !== 'function') return false;
+  return typeof fn === 'function' ? { proto, name, desc, fn } : null;
+}
+
+function replace({ proto, name, desc, fn }: Found, kind: Kind, handler: object) {
+  const proxy = new P.Proxy(fn, handler);
+  disguise(proxy, fn);
+  const next: PropertyDescriptor = { configurable: desc.configurable, enumerable: desc.enumerable };
+  if (kind === 'method') Object.assign(next, { value: proxy, writable: desc.writable });
+  else if (kind === 'get') Object.assign(next, { get: proxy, set: desc.set });
+  else Object.assign(next, { get: desc.get, set: proxy });
+  Object.defineProperty(proto, name, next);
+}
+
+function installOn(proto: any, iface: string, name: PropertyKey, kind: Kind, impl: Impl, delegate = true): boolean {
+  const found = lookup(proto, name, kind);
+  if (!found) return false;
 
   const handler = new P.Object();
+  ownHandlers.push(handler);
   handler.apply = exp((target: any, thisArg: any, rawArgs: any) => {
     const args = fromPageArray(rawArgs);
     const native: Native = (t = thisArg, a = args) => {
@@ -106,8 +291,8 @@ function installOn(proto: any, iface: string, name: PropertyKey, kind: Kind, imp
         throw new NativeThrow(e);
       }
     };
-    // Page reads since replacing started (toString isn't a text read).
-    if (iface !== 'Function' && hasAny()) countRead();
+    // Page reads since replacing started.
+    if (hasAny()) countRead();
     try {
       if (delegate) {
         const other = typeof name === 'string' ? foreignFunction(thisArg, iface, name, kind) : null;
@@ -126,13 +311,9 @@ function installOn(proto: any, iface: string, name: PropertyKey, kind: Kind, imp
       return Reflect.apply(target, thisArg, args);
     }
   });
-  const proxy = new P.Proxy(fn, handler);
-  disguise(proxy, fn);
-  const next: PropertyDescriptor = { configurable: desc.configurable, enumerable: desc.enumerable };
-  if (kind === 'method') Object.assign(next, { value: proxy, writable: desc.writable });
-  else if (kind === 'get') Object.assign(next, { get: proxy, set: desc.set });
-  else Object.assign(next, { get: desc.get, set: proxy });
-  Object.defineProperty(proto, name, next);
+  // For the orphan trap: only APIs that are passed on to the node's own frame need it.
+  if (delegate && typeof name === 'string' && shared[5]) Reflect.apply(shared[2], shared[5], [waive(found.fn), `${iface} ${name} ${kind}`]);
+  replace(found, kind, handler);
   return true;
 }
 
@@ -271,7 +452,12 @@ export function installPatches(hooks: PatchHooks) {
     if (!install('Range', prop, 'get', impl)) install('AbstractRange', prop, 'get', impl);
   }
   install('Range', 'toString', 'method', (native, self) => readVia(native, () => [X(self).commonAncestorContainer]));
-  for (const m of ['cloneContents', 'extractContents', 'deleteContents', 'surroundContents', 'insertNode']) {
+  // insertNode only splits its start text node; the others touch the whole range.
+  install('Range', 'insertNode', 'method', (native, self) => {
+    const start = X(self).startContainer;
+    return hasAny() && isTextish(start) ? withOriginals([start], () => native()) : native();
+  });
+  for (const m of ['cloneContents', 'extractContents', 'deleteContents', 'surroundContents']) {
     install('Range', m, 'method', (native, self) =>
       hasAny() ? withOriginals([X(self).commonAncestorContainer], () => native()) : native(),
     );
@@ -329,17 +515,12 @@ export function installPatches(hooks: PatchHooks) {
 
   installFontFaceHiding();
 
-  // ---- last: make every proxy (and toString itself) look native ----
-  install(
-    'Function',
-    'toString',
-    'method',
-    (native, self) => {
-      const d = disguised.get(waive(self));
-      return d !== undefined ? d : native();
-    },
-    false,
-  );
+  // ---- last: make every proxy (and toString itself) look native. These traps come from the
+  // shared list, so they keep working when this window is gone (see there). ----
+  for (const name of ['caller', 'arguments']) {
+    for (const kind of ['get', 'set'] as const) installShared('Function', name, kind, shared[4]);
+  }
+  installShared('Function', 'toString', 'method', shared[3]);
 }
 
 function installMutationObserver() {
@@ -347,6 +528,7 @@ function installMutationObserver() {
   if (typeof MO !== 'function') return;
   const handler = new P.Object();
   handler.construct = exp((target: any, args: any, newTarget: any) => constructObserver(target, fromPageArray(args), newTarget));
+  ownHandlers.push(handler);
   const proxy = new P.Proxy(MO, handler);
   disguise(proxy, MO);
   const ctorDesc = Object.getOwnPropertyDescriptor(MO.prototype, 'constructor');

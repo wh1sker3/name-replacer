@@ -85,20 +85,36 @@ describe('probe page', () => {
     assert.equal(R.shadowOpen, '<span id="sh">Alice in shadow</span>');
     assert.equal(R.shadowClosed, 'Alice in closed shadow');
     assert.deepEqual(R.iframeBypass, ['Hello Alice, how are you?', 'Hello Alice, how are you?']);
+    // Functions kept from a frame that is gone: no "can't access dead object", no replaced text.
+    assert.deepEqual(R.goneFrameReads, [
+      "Alice and ALICE and alice. Alice Smith's cat.",
+      "<b>Alice</b> and ALICE and alice. Alice Smith's cat.",
+      "Alice and ALICE and alice. Alice Smith's cat.",
+      'Alice in a frame',
+      'Alice in a frame',
+      '[object MutationObserver]',
+    ]);
     assert.equal(R.afterPageWrite, 'Hi Alice again');
     assert.equal(R.afterPageWriteLater, 'Hi Alice again');
     assert.equal(R.dynamic, 'Alice dynamic');
   });
 
   test('patched functions look native', () => {
-    for (const [k, [src]] of Object.entries<[string, string, number]>(R.toStrings)) {
-      assert.match(src, /^function [\w ]*\(\) \{\n    \[native code\]\n\}$/, k);
-      assert.ok(!/moz-extension|=>|apply/.test(src), k);
+    for (const [k, [src, name, , fromOtherFrame]] of Object.entries<[string, string, number, string]>(R.toStrings)) {
+      // Native getters print without "get ".
+      const native = `function ${name.replace(/^get /, '')}() {\n    [native code]\n}`;
+      assert.equal(src, native, k);
+      if (fromOtherFrame) assert.equal(fromOtherFrame, native, k + ' (toString of another frame)');
     }
-    assert.deepEqual(R.toStrings.textContent.slice(1), ['get textContent', 0]);
-    assert.deepEqual(R.toStrings.cloneNode.slice(1), ['cloneNode', 0]);
-    assert.deepEqual(R.toStrings.MutationObserver.slice(1), ['MutationObserver', 1]);
+    // The toString of a frame that is gone still works, and still knows every patch.
+    const nat = (name: string) => `function ${name}() {\n    [native code]\n}`;
+    assert.deepEqual(R.goneFrameToString, [nat('toString'), nat('cloneNode'), nat('cloneNode'), nat('textContent'), 'function f() {}']);
+    assert.deepEqual(R.toStrings.textContent.slice(1, 3), ['get textContent', 0]);
+    assert.deepEqual(R.toStrings.cloneNode.slice(1, 3), ['cloneNode', 0]);
+    assert.deepEqual(R.toStrings.MutationObserver.slice(1, 3), ['MutationObserver', 1]);
     assert.deepEqual(R.moConstructor, [true, true]);
+    // A page-side TypeError, not an opaque error from our sandbox.
+    assert.deepEqual(R.moBadCallback, [true, 'MutationObserver constructor: Argument 1 is not an object.']);
   });
 
   test('MutationObserver sees only the page’s own changes', () => {

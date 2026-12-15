@@ -46,8 +46,9 @@ weigh these before relying on it:
   at the cost of the guard's protection against accidental leaks.
 - **The length of a replacement:** `Selection.getComposedRanges()` offsets and SVG text
   measurement (`getNumberOfChars()`, `getComputedTextLength()`, …) still report replaced text.
-- **That the extension is active:** timing, layout, and in font mode a second, cookieless
-  download of a font the page loaded (when it isn't cached yet).
+- **That the extension is active:** timing, layout, small differences between the browser's
+  own functions and our stand-ins for them, and in font mode a second, cookieless download of a
+  font the page loaded (when it isn't cached yet).
 
 What is guaranteed (and tested): no page can *read* a replacement name through any DOM API.
 

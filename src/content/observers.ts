@@ -115,7 +115,9 @@ function schedule(o: PageObserver) {
 
 export function constructObserver(target: any, args: any[], newTarget: any) {
   const callback = args[0];
-  if (typeof callback !== 'function') return Reflect.construct(target, pageArray(args), newTarget);
+  // Let the page's own Reflect make the call, so the TypeError is created for the page
+  // (ours would reach it as an opaque "An exception was thrown": detectable).
+  if (typeof callback !== 'function') return P.Reflect.construct(target, pageArray(args), newTarget);
   let state: PageObserver | null = null;
   const wrapped = exp(function (records: any) {
     if (state) dispatch(state, records);
