@@ -30,6 +30,44 @@ const entries = new WeakMap<Text, Entry>();
 const history = new WeakMap<Text, Map<string, string>>();
 let everReplaced = false;
 
+/**
+ * The replaced nodes themselves (weakly), so "which replaced nodes are under X" needn't walk
+ * the whole DOM: on a big page that walk cost ~10 ms per innerHTML/cloneNode/normalize/….
+ */
+const live = new Set<WeakRef<Text>>();
+const refOf = new WeakMap<Text, WeakRef<Text>>();
+let sweepAt = 1024;
+/** Shadow roots that hold (or held) replaced nodes: a light-DOM text walk doesn't enter them. */
+const shadowRoots = new Set<WeakRef<ShadowRoot>>();
+const knownShadow = new WeakSet<ShadowRoot>();
+
+function setEntry(node: Text, e: Entry) {
+  entries.set(node, e);
+  if (refOf.has(node)) return;
+  const ref = new WeakRef(node);
+  refOf.set(node, ref);
+  live.add(ref);
+  // Forget collected nodes now and then, so the set can't grow on long-lived pages.
+  if (live.size > sweepAt) {
+    for (const r of live) if (!r.deref()) live.delete(r);
+    sweepAt = Math.max(1024, live.size * 2);
+  }
+  const root = node.getRootNode();
+  if (root.nodeType === Node.DOCUMENT_FRAGMENT_NODE && (root as ShadowRoot).host && !knownShadow.has(root as ShadowRoot)) {
+    knownShadow.add(root as ShadowRoot);
+    shadowRoots.add(new WeakRef(root as ShadowRoot));
+  }
+}
+
+function dropEntry(node: Text) {
+  entries.delete(node);
+  const ref = refOf.get(node);
+  if (ref) {
+    live.delete(ref);
+    refOf.delete(node);
+  }
+}
+
 /** True once any node was replaced in this document; until then every patch is a no-op. */
 export function hasAny() {
   return everReplaced;
@@ -41,7 +79,7 @@ export function entryOf(node: Text): Entry | undefined {
   if (!e) return undefined;
   const expected = e.reverted ? e.original : e.replaced;
   if (node.data !== expected) {
-    entries.delete(node);
+    dropEntry(node);
     return undefined;
   }
   return e;
@@ -106,7 +144,7 @@ export function applyMatches(node: Text, original: string, matches: Match[]) {
   const { replaced, segments } = buildSegments(original, matches);
   const e: Entry = { original, replaced, segments, reverted: false };
   writeReplaced(node, e);
-  entries.set(node, e);
+  setEntry(node, e);
   let h = history.get(node);
   if (!h) history.set(node, (h = new Map()));
   h.set(replaced, original);
@@ -119,7 +157,7 @@ export function restore(node: Text) {
   const e = entryOf(node);
   if (!e) return;
   if (!e.reverted) writeOriginal(node, e);
-  entries.delete(node);
+  dropEntry(node);
 }
 
 /** Temporarily shows the original; returns false if there was nothing to do. Call inside ourWrite. */
@@ -136,7 +174,7 @@ export function reapply(node: Text) {
   const e = entries.get(node);
   if (!e || !e.reverted) return;
   if (node.data !== e.original) {
-    entries.delete(node); // page changed it; the observer will process it again
+    dropEntry(node); // page changed it; the observer will process it again
     return;
   }
   writeReplaced(node, e);
@@ -171,38 +209,60 @@ export function replToOrig(node: Text, offset: number): number {
 
 // ---- walking ----
 
-/** All text nodes under (and including) `root`, also inside open and closed shadow roots. */
-export function collectTexts(root: Node, out: Text[] = [], includeShadow = true): Text[] {
-  if (root.nodeType === Node.TEXT_NODE || root.nodeType === Node.CDATA_SECTION_NODE) {
-    out.push(root as Text);
-    return out;
+/** Is `n` inside `root`, also across shadow boundaries? */
+function composedContains(root: Node, n: Node): boolean {
+  for (let x: Node | null = n; x; ) {
+    if (root.contains(x)) return true;
+    const r = x.getRootNode();
+    x = r.nodeType === Node.DOCUMENT_FRAGMENT_NODE ? ((r as ShadowRoot).host ?? null) : null;
   }
-  const doc = root.nodeType === Node.DOCUMENT_NODE ? (root as Document) : root.ownerDocument;
-  if (!doc) return out;
-  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
-  for (let n: Node | null = walker.currentNode; n; n = walker.nextNode()) {
-    if (n.nodeType === Node.TEXT_NODE) out.push(n as Text);
-    else if (includeShadow && n.nodeType === Node.ELEMENT_NODE) {
-      const sr = (n as any).openOrClosedShadowRoot as ShadowRoot | null;
-      if (sr) collectTexts(sr, out, true);
-    }
-  }
-  return out;
+  return false;
 }
 
+/**
+ * Replaced nodes under (and including) `roots`, shadow roots included. Walks text nodes only
+ * (shadow roots come from our list), and once that walk gets longer than the list of replaced
+ * nodes, checks that list instead: cost ≤ min(subtree, replaced nodes).
+ */
 export function registeredUnder(roots: Node[]): Text[] {
-  const out: Text[] = [];
-  const seen = new Set<Text>();
-  for (const r of roots) {
-    if (!r) continue;
-    for (const t of collectTexts(r)) {
-      if (!seen.has(t) && entryOf(t)) {
-        seen.add(t);
-        out.push(t);
-      }
+  const out = new Set<Text>();
+  if (!live.size) return [];
+  let budget = live.size * 2;
+  const walk = (root: Node): boolean => {
+    if (root.nodeType === Node.TEXT_NODE) {
+      if (entryOf(root as Text)) out.add(root as Text);
+      return true;
     }
+    const doc = root.nodeType === Node.DOCUMENT_NODE ? (root as Document) : root.ownerDocument;
+    if (!doc) return true;
+    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (--budget < 0) return false;
+      if (entries.has(n as Text) && entryOf(n as Text)) out.add(n as Text);
+    }
+    return true;
+  };
+  const shadows: ShadowRoot[] = [];
+  for (const ref of shadowRoots) {
+    const sr = ref.deref();
+    if (sr) shadows.push(sr);
+    else shadowRoots.delete(ref);
   }
-  return out;
+  const walked = roots.every(
+    (r) => !r || (walk(r) && shadows.every((sr) => !composedContains(r, sr.host) || walk(sr))),
+  );
+  if (walked) return [...out];
+
+  out.clear();
+  for (const ref of live) {
+    const n = ref.deref();
+    if (!n) {
+      live.delete(ref);
+      continue;
+    }
+    if (entryOf(n) && roots.some((r) => r && composedContains(r, n))) out.add(n);
+  }
+  return [...out];
 }
 
 // ---- showing originals for the duration of a native call ----

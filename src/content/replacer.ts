@@ -6,7 +6,7 @@ import { Matcher, containsRegex, targetTerms, type LangKey } from '../shared/mat
 import type { Settings } from '../shared/types.ts';
 import { createOwnRecordsCallback, ourWrite, setOwnObserver } from './observers.ts';
 import { setContainsRegex } from './patches.ts';
-import { applyMatches, collectTexts, entryOf, restore } from './registry.ts';
+import { applyMatches, entryOf, registeredUnder, restore } from './registry.ts';
 import { fontPairs } from '../font/rules.ts';
 import { fontStatusFor } from './fontmode.ts';
 import * as metrics from './metrics.ts';
@@ -153,7 +153,7 @@ function observeRoot(root: Node) {
 }
 
 function restoreAll() {
-  const texts = collectTexts(document).filter((t) => entryOf(t));
+  const texts = registeredUnder([document]);
   if (texts.length) ourWrite(() => texts.forEach(restore));
 }
 
@@ -303,7 +303,7 @@ function processRecords(records: MutationRecord[]) {
     }
   }
   if (toRestore.length) {
-    const nodes = toRestore.flatMap((el) => collectTexts(el)).filter((t) => entryOf(t));
+    const nodes = registeredUnder(toRestore);
     if (nodes.length) ourWrite(() => nodes.forEach(restore));
   }
   process(texts, false);
